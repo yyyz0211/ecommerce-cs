@@ -1,4 +1,4 @@
-"""RAG 主管道：V8a Dense Chunk + 模型重排。"""
+"""RAG 主管道：V8 Dense Chunk + 模型重排。"""
 
 from __future__ import annotations
 
@@ -21,10 +21,10 @@ async def run_rag_pipeline(
     sparse_top_k: int = 20,
     max_context_chars: int = 2400,
 ) -> RetrievalTrace:
-    """执行 V8a：query planning -> Dense Chunk topN -> 模型 rerank。
+    """执行 V8：query planning -> Dense Chunk topN -> 模型 rerank。
 
     sparse_top_k 和 max_context_chars 保留在函数签名中，是为了兼容已有调用方。
-    V8a 主链路不再使用 BM25、Fusion、Rule Rerank 或额外 Evidence Selection。
+    V8 主链路不使用 BM25、Fusion、Rule Rerank、FAQ 级向量召回或 LLM query rewrite。
     """
     timings_ms: dict[str, float] = {}
     total_start = perf_counter()

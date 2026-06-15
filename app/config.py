@@ -23,6 +23,13 @@ class Settings:
     OPENAI_BASE_URL: Optional[str] = os.getenv("OPENAI_BASE_URL")
     LLM_MODEL: str = os.getenv("LLM_MODEL", "gpt-4o-mini")
 
+    # --- RAG / Query Rewrite ---
+    RAG_QUERY_REWRITE_ENABLED: bool = os.getenv("RAG_QUERY_REWRITE_ENABLED", "true").lower() in {"1", "true", "yes", "on"}
+    RAG_QUERY_REWRITE_MODEL: str = os.getenv("RAG_QUERY_REWRITE_MODEL", LLM_MODEL)
+    RAG_QUERY_REWRITE_API_KEY: Optional[str] = os.getenv("RAG_QUERY_REWRITE_API_KEY", OPENAI_API_KEY)
+    RAG_QUERY_REWRITE_BASE_URL: Optional[str] = os.getenv("RAG_QUERY_REWRITE_BASE_URL", OPENAI_BASE_URL)
+    RAG_QUERY_REWRITE_TIMEOUT_SECONDS: float = float(os.getenv("RAG_QUERY_REWRITE_TIMEOUT_SECONDS", "8"))
+
     # --- RAG / Embedding ---
     EMBEDDING_MODEL: str = os.getenv("EMBEDDING_MODEL", "text-embedding-3-small")
     EMBEDDING_API_KEY: Optional[str] = os.getenv("EMBEDDING_API_KEY", OPENAI_API_KEY)

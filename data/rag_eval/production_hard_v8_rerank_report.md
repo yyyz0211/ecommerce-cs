@@ -1,6 +1,6 @@
 # 京东 FAQ RAG 版本评测报告
 
-生成时间：2026-06-15 10:43:47
+生成时间：2026-06-15 15:54:05
 
 ## 评测口径
 
@@ -45,7 +45,7 @@
 
 | 版本 | Recall@1 | Recall@3 | Recall@5 | MRR | Category@1 | No Result | Avg Eval Time |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| RAG-V8a Dense Chunk + Model Rerank | 81.7% | 90.0% | 95.0% | 0.866 | 100.0% | 0.0% | 1555.6 ms |
+| RAG-V8a Dense Chunk + Model Rerank | 81.7% | 90.0% | 95.0% | 0.866 | 100.0% | 0.0% | 1671.2 ms |
 
 ## 相邻版本变化
 

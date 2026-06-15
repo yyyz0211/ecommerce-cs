@@ -85,7 +85,7 @@ export default function RagDebug() {
       <header className="rag-debug-header">
         <div>
           <h1>RAG Trace</h1>
-          <p>V8a Dense Chunk + 模型重排</p>
+          <p>V8 Dense Chunk + 模型重排</p>
         </div>
         <button className="btn btn-secondary btn-sm" onClick={() => navigate('/chat')}>返回对话</button>
       </header>

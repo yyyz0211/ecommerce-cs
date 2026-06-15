@@ -1,4 +1,4 @@
-"""在 CLI 中查看京东 FAQ RAG V8a 的各个检索阶段。
+"""在 CLI 中查看京东 FAQ RAG V8 的各个检索阶段。
 
 示例：
     python3 scripts/rag_debug_query.py "生鲜商品可以拒收吗？"
@@ -22,7 +22,7 @@ from app.rag.schemas import RetrievalCandidate
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="调试京东 FAQ V8a 检索：Dense Chunk + 模型重排。")
+    parser = argparse.ArgumentParser(description="调试京东 FAQ V8 检索：Dense Chunk + 模型重排。")
     parser.add_argument("query", help="要在 FAQ 知识库中检索的用户问题。")
     parser.add_argument("--category", default=None, help="可选分类过滤条件。")
     parser.add_argument("--top-k", type=int, default=3)

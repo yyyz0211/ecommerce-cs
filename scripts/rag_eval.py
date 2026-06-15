@@ -32,7 +32,7 @@ from app.rag.indexing.keyword_store import KeywordSearchIndex, tokenize, tokeniz
 from app.rag.indexing.loader import load_documents, load_faq_documents
 from app.rag.indexing.vector_store import query_documents
 from app.rag.evidence.selector import select_evidence
-from app.rag.planning.planner import plan_query
+from app.rag.planning.planner import plan_query, plan_query_async
 from app.rag.reranking.model import rerank_candidates_with_model
 from app.rag.reranking.rule import rerank_candidates
 from app.rag.retrieval.dense import candidate_from_match
@@ -42,8 +42,8 @@ from app.rag.schemas import RAGDocument, RetrievalCandidate
 
 
 DEFAULT_PRODUCTION_LIKE_CASES_PATH = ROOT_DIR / "data" / "rag_eval" / "production_hard_cases.jsonl"
-DEFAULT_PRODUCTION_LIKE_REPORT_PATH = ROOT_DIR / "data" / "rag_eval" / "production_hard_v8_rerank_report.md"
-DEFAULT_PRODUCTION_LIKE_JSON_PATH = ROOT_DIR / "data" / "rag_eval" / "production_hard_v8_rerank_results.json"
+DEFAULT_PRODUCTION_LIKE_REPORT_PATH = ROOT_DIR / "data" / "rag_eval" / "production_hard_v9_llm_rewrite_report.md"
+DEFAULT_PRODUCTION_LIKE_JSON_PATH = ROOT_DIR / "data" / "rag_eval" / "production_hard_v9_llm_rewrite_results.json"
 DEFAULT_FAQ_PATH = ROOT_DIR / "data" / "jd_faq_clean.jsonl"
 DEFAULT_CHUNK_PATH = ROOT_DIR / "data" / "jd_faq_chunks.jsonl"
 WEAK_BM25_BOOST_KEYWORDS = {
@@ -69,7 +69,20 @@ class EvalVersion:
 
 
 EVAL_VERSIONS = [
-    EvalVersion("rag_v8a_dense_chunk_model_rerank", "RAG-V8a Dense Chunk + Model Rerank", "当前主链路：Dense Chunk top20 作为候选池，使用模型 rerank 重排。"),
+    EvalVersion("rag_v0_keyword", "RAG-V0 Keyword Baseline", "最简单关键词匹配基线：直接用 query 和 FAQ 标题/正文的词重合排序。"),
+    EvalVersion("rag_v1_bm25_faq", "RAG-V1 BM25 FAQ", "只在 FAQ 级文档上做中文 BM25 检索。"),
+    EvalVersion("rag_v2_dense_chunk", "RAG-V2 Dense Chunk", "只使用 Chunk 级向量召回，并按 dense score 排序。"),
+    EvalVersion("rag_v3_dense_faq_chunk", "RAG-V3 Dense FAQ + Dense Chunk", "同时使用 FAQ 级和 Chunk 级向量召回，并按 dense score 排序。"),
+    EvalVersion("rag_v4_dense_bm25_hybrid", "RAG-V4 Dense + BM25 Hybrid", "把 Dense 和 BM25 候选池合并后按原始分数排序。"),
+    EvalVersion("rag_v5_hybrid_fusion", "RAG-V5 Hybrid + Fusion", "使用 Dense + BM25 混合召回，并用 RRF/Fusion 融合排序。"),
+    EvalVersion("rag_v6_hybrid_fusion_rule_rerank", "RAG-V6 Hybrid + Fusion + Rule Rerank", "在混合召回和 Fusion 后加入规则重排。"),
+    EvalVersion("rag_v7_current", "RAG-V7 Planning + Dense/BM25 Light Boost", "加入 query planning，Dense 主排序，BM25 只做轻量同 FAQ boost。"),
+    EvalVersion("rag_v8_dense_chunk_model_rerank", "RAG-V8 Dense Chunk + Model Rerank", "使用 Dense Chunk top20 作为候选池，再用模型 rerank 重排。"),
+    EvalVersion(
+        "rag_v9_llm_rewrite_v8_rerank",
+        "RAG-V9 LLM Query Rewrite + V8 Rerank",
+        "当前主链路：在 V8 Dense Chunk top20 + 模型 rerank 前增加 LLM query rewrite。",
+    ),
 ]
 
 
@@ -604,11 +617,12 @@ class RagEvaluator:
             "rag_v7d_planning_dense_rerank",
             "rag_v7e_planning_dense_conditional_bm25",
             "rag_v7_current",
-            "rag_v8a_dense_chunk_model_rerank",
+            "rag_v8_dense_chunk_model_rerank",
+            "rag_v9_llm_rewrite_v8_rerank",
             "rag_v8b_dense_faq_chunk_model_rerank",
             "rag_v8c_dense_faq_chunk_bm25_model_rerank",
         }:
-            plan = plan_query(case.query)
+            plan = await plan_query_async(case.query) if version_key == "rag_v9_llm_rewrite_v8_rerank" else plan_query(case.query)
             query_embedding = await self.embed_for_eval(plan.primary_query)
             channels = retrieve_candidates(
                 plan,
@@ -618,14 +632,15 @@ class RagEvaluator:
             )
 
             if version_key in {
-                "rag_v8a_dense_chunk_model_rerank",
+                "rag_v8_dense_chunk_model_rerank",
+                "rag_v9_llm_rewrite_v8_rerank",
                 "rag_v8b_dense_faq_chunk_model_rerank",
                 "rag_v8c_dense_faq_chunk_bm25_model_rerank",
             }:
                 dense_chunk = rank_candidates_by_dense(channels.dense_chunk)[:20]
                 dense_faq = rank_candidates_by_dense(channels.dense_faq)[:10]
                 sparse = channels.sparse[:10]
-                if version_key == "rag_v8a_dense_chunk_model_rerank":
+                if version_key in {"rag_v8_dense_chunk_model_rerank", "rag_v9_llm_rewrite_v8_rerank"}:
                     candidate_pool = dense_chunk
                 elif version_key == "rag_v8b_dense_faq_chunk_model_rerank":
                     candidate_pool = [*dense_chunk, *dense_faq]
@@ -718,8 +733,8 @@ class RagEvaluator:
         return VersionEvalResult(version=version, case_results=results)
 
     async def trace_case(self, case: EvalCase) -> dict[str, Any]:
-        """输出 V8a 单个 case 的分阶段检索链路。"""
-        plan = plan_query(case.query)
+        """输出 V9 单个 case 的分阶段检索链路。"""
+        plan = await plan_query_async(case.query)
         query_embedding = await self.embed_for_eval(plan.primary_query)
         dense_chunk = query_dense_collection(
             query_embedding,
@@ -932,7 +947,7 @@ def build_report(
         "",
         "## 评测口径",
         "",
-        "当前报告只评测线上主链路 V8a：Dense Chunk top20 召回后使用模型 rerank 重排。",
+        "当前报告只评测线上主链路 V9：在 V8 Dense Chunk top20 + 模型 rerank 前增加 LLM query rewrite。",
         "",
         "为降低 API 请求次数，同一个 query 文本的 embedding 会在评测脚本内复用。该缓存不改变召回结果，只影响脚本执行耗时。因此报告中的耗时用于观察评测运行成本，不应直接等同于线上端到端延迟。",
         "",
@@ -1101,6 +1116,7 @@ async def main_async() -> None:
     for case in cases:
         embedding_queries.append(case.query)
         embedding_queries.append(plan_query(case.query).primary_query)
+        embedding_queries.append((await plan_query_async(case.query)).primary_query)
     evaluator.warm_embedding_cache(embedding_queries, batch_size=args.embedding_batch_size)
 
     version_results: list[VersionEvalResult] = []

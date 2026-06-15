@@ -28,7 +28,18 @@ def candidate(faq_id: str, *, dense_score=None, sparse_score=None, category="物
 
 
 def test_eval_versions_are_ordered_from_baseline_to_current():
-    assert [version.key for version in EVAL_VERSIONS] == ["rag_v8a_dense_chunk_model_rerank"]
+    assert [version.key for version in EVAL_VERSIONS] == [
+        "rag_v0_keyword",
+        "rag_v1_bm25_faq",
+        "rag_v2_dense_chunk",
+        "rag_v3_dense_faq_chunk",
+        "rag_v4_dense_bm25_hybrid",
+        "rag_v5_hybrid_fusion",
+        "rag_v6_hybrid_fusion_rule_rerank",
+        "rag_v7_current",
+        "rag_v8_dense_chunk_model_rerank",
+        "rag_v9_llm_rewrite_v8_rerank",
+    ]
 
 
 def test_compute_case_metrics_records_recall_mrr_and_category():
@@ -69,8 +80,8 @@ def test_production_like_suite_uses_independent_default_paths():
     apply_suite_defaults(args)
 
     assert args.cases.name == "production_hard_cases.jsonl"
-    assert args.output.name == "production_hard_v8_rerank_report.md"
-    assert args.json_output.name == "production_hard_v8_rerank_results.json"
+    assert args.output.name == "production_hard_v9_llm_rewrite_report.md"
+    assert args.json_output.name == "production_hard_v9_llm_rewrite_results.json"
 
 
 def test_explicit_paths_override_suite_defaults(tmp_path):

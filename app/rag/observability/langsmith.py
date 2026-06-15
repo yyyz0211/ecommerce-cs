@@ -39,7 +39,7 @@ def trace_rag_to_langsmith(trace: RetrievalTrace, *, run_name: str) -> None:
         "coverage": trace.selection.coverage,
     }
     metadata = {
-        "pipeline": "v8a_dense_chunk_model_rerank",
+        "pipeline": "v8_dense_chunk_model_rerank",
         "trace_counts": {
             "dense_chunk": len(trace.dense_chunk),
             "reranked": len(trace.reranked),

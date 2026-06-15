@@ -195,7 +195,7 @@ def test_sparse_retrieval_uses_category_as_soft_signal_only(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_pipeline_uses_v8a_dense_chunk_model_rerank(monkeypatch):
+async def test_pipeline_uses_v8_dense_chunk_model_rerank(monkeypatch):
     from app.rag.pipeline import run_rag_pipeline
 
     dense = RetrievalCandidate(
@@ -270,7 +270,7 @@ async def test_pipeline_does_not_use_sparse_or_rule_rerank(monkeypatch):
         return list(candidates)
 
     def forbidden(*args, **kwargs):
-        raise AssertionError("V8a 主链路不应调用 BM25/Fusion/Rule rerank")
+        raise AssertionError("V8 主链路不应调用 BM25/Fusion/Rule rerank")
 
     monkeypatch.setattr("app.rag.pipeline.embed_query", fake_embed_query)
     monkeypatch.setattr("app.rag.pipeline.retrieve_dense_chunks", fake_retrieve_dense_chunks)

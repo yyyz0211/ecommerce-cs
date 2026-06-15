@@ -55,7 +55,7 @@ DashScope gte-rerank-v2 模型重排
 │   ├── models/                 # SQLAlchemy 模型
 │   ├── agent/                  # LangGraph Agent
 │   └── rag/                    # RAG 主链路
-│       ├── pipeline.py         # 当前 V8a 主链路
+│       ├── pipeline.py         # 当前 V8 主链路
 │       ├── retrieval/          # Dense 检索
 │       ├── reranking/          # 模型 rerank
 │       ├── indexing/           # 数据加载、向量库、关键词
@@ -201,7 +201,7 @@ data/chroma/
 app/rag/pipeline.py
 ```
 
-当前采用 V8a：
+当前采用 V8：
 
 ```text
 Query Planning
@@ -218,7 +218,8 @@ TopK Evidence
 - 不再把 BM25 放入主排序，避免高频泛词干扰
 - 不再召回 FAQ 级向量，避免粗粒度文档干扰 chunk 排序
 - 不再使用规则重排，避免分类误判被规则放大
-- 使用模型 rerank 处理否定、口语、跨分类、多意图等真实问法
+- 使用 Dense Chunk + 模型 rerank 作为检索重排主体
+- V9 保留为评测对照版本：在 V8 前增加 LLM query rewrite，但当前效果弱于 V8，不作为主链路开启
 
 ## RAG 评测
 
@@ -226,9 +227,9 @@ TopK Evidence
 
 ```text
 data/rag_eval/production_hard_cases.jsonl
-data/rag_eval/production_hard_v8_rerank_report.md
-data/rag_eval/production_hard_v8_rerank_results.json
-data/rag_eval/production_hard_v8_trace.md
+data/rag_eval/production_hard_v9_llm_rewrite_report.md
+data/rag_eval/production_hard_v9_llm_rewrite_results.json
+data/rag_eval/production_hard_v9_trace.md
 ```
 
 运行评测：
@@ -238,9 +239,9 @@ python3 scripts/rag_eval.py \
   --cases data/rag_eval/production_hard_cases.jsonl \
   --faq-input data/jd_faq_clean_keywords.jsonl \
   --chunks-input data/jd_faq_chunks_keywords.jsonl \
-  --output data/rag_eval/production_hard_v8_rerank_report.md \
-  --json-output data/rag_eval/production_hard_v8_rerank_results.json \
-  --trace-output data/rag_eval/production_hard_v8_trace.md
+  --output data/rag_eval/production_hard_v9_llm_rewrite_report.md \
+  --json-output data/rag_eval/production_hard_v9_llm_rewrite_results.json \
+  --trace-output data/rag_eval/production_hard_v9_trace.md
 ```
 
 当前高难评测结果：
@@ -252,7 +253,7 @@ python3 scripts/rag_eval.py \
 | Recall@5 | 95.0% |
 | MRR | 0.866 |
 | Category@1 | 100.0% |
-| 平均评测耗时 | 1555.6 ms |
+| 平均评测耗时 | 1671.2 ms |
 
 ## RAG 调试
 
@@ -277,7 +278,7 @@ POST /api/rag/debug
 评测失败样例 trace：
 
 ```text
-data/rag_eval/production_hard_v8_trace.md
+data/rag_eval/production_hard_v9_trace.md
 ```
 
 trace 用于观察：

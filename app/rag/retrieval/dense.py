@@ -73,7 +73,7 @@ def retrieve_dense_chunks(
 ) -> list[RetrievalCandidate]:
     """只从 chunk 级别 Chroma 集合召回候选。
 
-    V8a 主链路只使用 Dense Chunk topN，再交给模型 rerank。
+    V9 主链路只使用 Dense Chunk topN，再交给模型 rerank。
     不再额外召回 FAQ 级别向量，避免 FAQ 粗粒度候选干扰排序。
     """
     return _query_chroma_candidates(
