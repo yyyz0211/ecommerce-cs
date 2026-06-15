@@ -1020,3 +1020,237 @@ body {
 .mt-3 { margin-top: 18px; }
 .mb-2 { margin-bottom: 12px; }
 .text-secondary { color: var(--text-secondary); font-size: 13px; }
+
+/* ═════════════════════════════════════════
+   RAG Trace 调试页
+   ══════════════════════════════════════════ */
+
+.rag-debug-page {
+  min-height: 100vh;
+  padding: 24px;
+  background: #f5f6f8;
+}
+
+.rag-debug-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  max-width: 1180px;
+  margin: 0 auto 16px;
+}
+
+.rag-debug-header h1 {
+  font-size: 24px;
+  line-height: 1.2;
+}
+
+.rag-debug-header p {
+  margin-top: 4px;
+  color: var(--text-secondary);
+  font-size: 13px;
+}
+
+.rag-debug-query,
+.rag-debug-summary,
+.rag-debug-timings,
+.rag-debug-section {
+  max-width: 1180px;
+  margin: 0 auto 14px;
+  background: #fff;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.rag-debug-query {
+  padding: 14px;
+}
+
+.rag-debug-query textarea {
+  width: 100%;
+  min-height: 78px;
+  resize: vertical;
+  padding: 11px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  color: var(--text);
+  font: inherit;
+  line-height: 1.5;
+  outline: none;
+}
+
+.rag-debug-query textarea:focus,
+.rag-debug-controls input:focus {
+  border-color: var(--blue);
+  box-shadow: 0 0 0 3px rgba(40,110,250,0.08);
+}
+
+.rag-debug-controls {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+  margin-top: 12px;
+  flex-wrap: wrap;
+}
+
+.rag-debug-controls label {
+  display: grid;
+  gap: 5px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.rag-debug-controls input {
+  width: 110px;
+  height: 38px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font: inherit;
+  outline: none;
+}
+
+.rag-debug-summary {
+  display: grid;
+  grid-template-columns: 1.2fr 0.8fr 1.5fr 0.7fr;
+  gap: 0;
+}
+
+.rag-debug-summary div,
+.rag-debug-timings div {
+  min-width: 0;
+  padding: 13px 14px;
+  border-right: 1px solid var(--border);
+}
+
+.rag-debug-summary div:last-child,
+.rag-debug-timings div:last-child {
+  border-right: none;
+}
+
+.rag-debug-summary span,
+.rag-debug-timings span {
+  display: block;
+  margin-bottom: 5px;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 750;
+}
+
+.rag-debug-summary strong,
+.rag-debug-timings strong {
+  display: block;
+  min-width: 0;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+
+.rag-debug-timings {
+  display: grid;
+  grid-template-columns: repeat(5, 1fr);
+}
+
+.rag-debug-section {
+  overflow: hidden;
+}
+
+.rag-debug-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border-bottom: 1px solid var(--border);
+}
+
+.rag-debug-section-head h2 {
+  font-size: 15px;
+  line-height: 1.3;
+}
+
+.rag-debug-section-head span {
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 750;
+}
+
+.rag-debug-table-wrap {
+  overflow-x: auto;
+}
+
+.rag-debug-table {
+  width: 100%;
+  min-width: 920px;
+  border-collapse: collapse;
+}
+
+.rag-debug-table th,
+.rag-debug-table td {
+  padding: 10px 12px;
+  border-bottom: 1px solid var(--border);
+  text-align: left;
+  vertical-align: top;
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.rag-debug-table th {
+  color: var(--text-secondary);
+  background: #fafafa;
+  font-size: 12px;
+  font-weight: 800;
+}
+
+.rag-debug-table tr:last-child td {
+  border-bottom: none;
+}
+
+.rag-debug-table a {
+  color: var(--blue);
+  font-weight: 750;
+  text-decoration: none;
+}
+
+.rag-debug-table a:hover {
+  text-decoration: underline;
+}
+
+.rag-debug-meta {
+  margin-top: 4px;
+  color: var(--text-muted);
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+
+.rag-debug-empty {
+  color: var(--text-secondary);
+  text-align: center;
+}
+
+@media (max-width: 760px) {
+  .rag-debug-page {
+    padding: 14px;
+  }
+
+  .rag-debug-header {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+
+  .rag-debug-summary,
+  .rag-debug-timings {
+    grid-template-columns: 1fr;
+  }
+
+  .rag-debug-summary div,
+  .rag-debug-timings div {
+    border-right: none;
+    border-bottom: 1px solid var(--border);
+  }
+
+  .rag-debug-summary div:last-child,
+  .rag-debug-timings div:last-child {
+    border-bottom: none;
+  }
+}

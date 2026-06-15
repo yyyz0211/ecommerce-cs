@@ -105,9 +105,14 @@ EMBEDDING_MODEL=text-embedding-v3
 RERANK_API_KEY=你的阿里云DashScope Key
 RERANK_MODEL=gte-rerank-v2
 RERANK_ENDPOINT=https://dashscope.aliyuncs.com/api/v1/services/rerank/text-rerank/text-rerank
+
+LANGSMITH_TRACING=false
+LANGSMITH_API_KEY=
+LANGSMITH_PROJECT=my-project-rag
 ```
 
 如果 `RERANK_API_KEY` 不配置，默认复用 `EMBEDDING_API_KEY`。
+`LANGSMITH_TRACING` 默认关闭；开启并配置 API Key 后，会记录 RAG 调用摘要和阶段耗时。
 
 ### 3. 启动后端
 
@@ -257,6 +262,18 @@ python3 scripts/rag_eval.py \
 python3 scripts/rag_debug_query.py "登录密码忘了怎么改"
 ```
 
+也可以使用前端 trace 面板：
+
+```text
+http://localhost:5173/rag-debug
+```
+
+或直接调用后端接口：
+
+```text
+POST /api/rag/debug
+```
+
 评测失败样例 trace：
 
 ```text
@@ -268,6 +285,7 @@ trace 用于观察：
 - Dense 是否召回正确 FAQ
 - rerank 是否把正确 FAQ 排到前面
 - 最终 TopK 是否包含期望答案
+- 每个阶段的耗时是否异常
 
 ## 运行测试
 
@@ -293,6 +311,7 @@ pytest -q
 | 订单 | `/api/orders`, `/api/orders/{id}`, `/api/orders/{id}/logistics` |
 | 售后 | `/api/after-sales`, `/api/after-sales/{id}` |
 | 对话 | `/api/chat/session`, `/api/chat/message` |
+| RAG 调试 | `/api/rag/debug` |
 
 启动后可在 Swagger 中查看完整接口：
 
@@ -313,4 +332,4 @@ http://localhost:8000/docs
 - rerank API 失败降级到 Dense 排序
 - 低置信度时才触发 rerank，降低平均延迟
 - 扩充无答案和业务工具路由评测集
-- 接入 LangSmith 或自研 trace 面板
+- 将 trace 数据持久化，形成长期可对比的 RAG 质量看板

@@ -6,6 +6,7 @@ import Chat from './pages/Chat';
 import Orders from './pages/Orders';
 import AfterSales from './pages/AfterSales';
 import Profile from './pages/Profile';
+import RagDebug from './pages/RagDebug';
 
 /*
  * App.jsx — 应用的"骨架"
@@ -63,6 +64,7 @@ export default function App() {
         <Route path="/orders" element={<ProtectedRoute><Orders /></ProtectedRoute>} />
         <Route path="/after-sales" element={<ProtectedRoute><AfterSales /></ProtectedRoute>} />
         <Route path="/profile" element={<ProtectedRoute><Profile /></ProtectedRoute>} />
+        <Route path="/rag-debug" element={<ProtectedRoute><RagDebug /></ProtectedRoute>} />
 
         {/* 默认跳转到对话页 */}
         <Route path="*" element={<Navigate to="/chat" replace />} />

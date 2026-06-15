@@ -11,7 +11,7 @@ from app.logger import configure_agent_only_logging
 
 from app.models.base import Base
 from app.database import engine
-from app.routers import auth, users, orders, after_sale, chat
+from app.routers import auth, users, orders, after_sale, chat, rag
 
 configure_agent_only_logging()
 
@@ -60,6 +60,7 @@ app.include_router(users.router)
 app.include_router(orders.router)
 app.include_router(after_sale.router)
 app.include_router(chat.router)
+app.include_router(rag.router)
 
 @app.get("/")
 def root():

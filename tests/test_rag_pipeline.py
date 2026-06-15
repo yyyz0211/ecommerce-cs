@@ -241,6 +241,7 @@ async def test_pipeline_uses_v8a_dense_chunk_model_rerank(monkeypatch):
     assert trace.reranked[0].id == "dense"
     assert trace.reranked[0].final_score == 0.91
     assert trace.selection.contexts[0].id == "dense"
+    assert set(trace.timings_ms) == {"planning", "embedding", "dense_chunk", "model_rerank", "total"}
 
 
 @pytest.mark.asyncio

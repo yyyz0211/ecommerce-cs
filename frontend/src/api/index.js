@@ -179,3 +179,21 @@ export async function sendMessage(conversationId, content) {
   });
   return handleResponse(res);
 }
+
+// ══════════════════════════════════════════════════
+// RAG 调试
+// ══════════════════════════════════════════════════
+
+/** POST /api/rag/debug — 查看一次 RAG 检索的完整 trace */
+export async function debugRag(query, options = {}) {
+  const res = await fetch(`${BASE}/rag/debug`, {
+    method: 'POST', headers: headers(),
+    body: JSON.stringify({
+      query,
+      top_k: options.topK ?? 3,
+      dense_top_k: options.denseTopK ?? 20,
+      preview_chars: options.previewChars ?? 180,
+    }),
+  });
+  return handleResponse(res);
+}

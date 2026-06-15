@@ -41,6 +41,11 @@ class Settings:
     )
     RERANK_TIMEOUT_SECONDS: float = float(os.getenv("RERANK_TIMEOUT_SECONDS", "30"))
 
+    # --- RAG / Observability ---
+    LANGSMITH_TRACING: bool = os.getenv("LANGSMITH_TRACING", "false").lower() in {"1", "true", "yes", "on"}
+    LANGSMITH_API_KEY: Optional[str] = os.getenv("LANGSMITH_API_KEY")
+    LANGSMITH_PROJECT: str = os.getenv("LANGSMITH_PROJECT", "my-project-rag")
+
     # ── 摘要压缩专用配置（默认复用主链路，可单独配以隔离速率配额）──
     LLM_SUMMARY_MODEL: str = os.getenv("LLM_SUMMARY_MODEL", LLM_MODEL)
     LLM_SUMMARY_API_KEY: Optional[str] = os.getenv("LLM_SUMMARY_API_KEY", OPENAI_API_KEY)

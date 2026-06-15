@@ -125,3 +125,4 @@ class RetrievalTrace(BaseModel):
     merged: list[RetrievalCandidate] = Field(default_factory=list)
     reranked: list[RetrievalCandidate] = Field(default_factory=list)
     selection: ContextSelection
+    timings_ms: dict[str, float] = Field(default_factory=dict)

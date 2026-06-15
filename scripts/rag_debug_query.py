@@ -1,4 +1,4 @@
-"""在 CLI 中查看京东 FAQ RAG 的各个检索阶段。
+"""在 CLI 中查看京东 FAQ RAG V8a 的各个检索阶段。
 
 示例：
     python3 scripts/rag_debug_query.py "生鲜商品可以拒收吗？"
@@ -22,7 +22,7 @@ from app.rag.schemas import RetrievalCandidate
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="调试京东 FAQ 混合 RAG 检索。")
+    parser = argparse.ArgumentParser(description="调试京东 FAQ V8a 检索：Dense Chunk + 模型重排。")
     parser.add_argument("query", help="要在 FAQ 知识库中检索的用户问题。")
     parser.add_argument("--category", default=None, help="可选分类过滤条件。")
     parser.add_argument("--top-k", type=int, default=3)
@@ -35,11 +35,10 @@ def parse_args() -> argparse.Namespace:
 
 def candidate_line(index: int, candidate: RetrievalCandidate) -> str:
     dense = "-" if candidate.dense_score is None else f"{candidate.dense_score:.3f}"
-    sparse = "-" if candidate.sparse_score is None else f"{candidate.sparse_score:.3f}"
     final = "-" if candidate.final_score is None else f"{candidate.final_score:.3f}"
     sources = "+".join(candidate.sources) if candidate.sources else "-"
     return (
-        f"{index:02d}. final={final} dense={dense} bm25={sparse} "
+        f"{index:02d}. final={final} dense={dense} "
         f"src={sources} type={candidate.doc_type} cat={candidate.category} "
         f"id={candidate.id} title={candidate.question}"
     )
@@ -79,11 +78,8 @@ async def main() -> None:
     print(f"关键词: {', '.join(analysis.keywords) if analysis.keywords else '-'}")
     print(f"是否需要业务工具: {analysis.needs_business_tool}")
 
-    print_candidates("向量 FAQ 召回", trace.dense_faq, limit=args.dense_top_k)
-    print_candidates("向量 Chunk 召回", trace.dense_chunk, limit=args.dense_top_k)
-    print_candidates("BM25 召回", trace.sparse, limit=args.sparse_top_k)
-    print_candidates("合并候选结果", trace.merged, limit=20)
-    print_candidates("重排后候选结果", trace.reranked, limit=20, show_reasons=True)
+    print_candidates("Dense Chunk 首次召回", trace.dense_chunk, limit=args.dense_top_k)
+    print_candidates("模型重排结果", trace.reranked, limit=20, show_reasons=True)
 
     selection = trace.selection
     print(f"\n## 最终选中的上下文 ({len(selection.contexts)})")
@@ -92,6 +88,10 @@ async def main() -> None:
         print(candidate_line(index, candidate))
         print(f"    url: {candidate.url}")
         print(f"    片段: {shorten(candidate.text.replace(chr(10), ' '), width=260, placeholder='...')}")
+
+    print("\n## 阶段耗时")
+    for name, elapsed in trace.timings_ms.items():
+        print(f"{name}: {elapsed:.3f}ms")
 
 
 if __name__ == "__main__":

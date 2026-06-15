@@ -210,6 +210,7 @@ export default function Chat() {
             <button onClick={() => navigate('/orders')}>我的订单</button>
             <button onClick={() => navigate('/after-sales')}>售后服务</button>
             <button onClick={() => navigate('/profile')}>个人信息</button>
+            <button onClick={() => navigate('/rag-debug')}>RAG Trace</button>
           </div>
         </footer>
       </div>

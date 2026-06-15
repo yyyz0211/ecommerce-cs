@@ -13,6 +13,7 @@ httpx
 openai
 langgraph
 langchain-core
+langsmith
 chromadb
 jieba
 rank-bm25
