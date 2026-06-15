@@ -33,6 +33,7 @@ from app.rag.indexing.loader import load_documents, load_faq_documents
 from app.rag.indexing.vector_store import query_documents
 from app.rag.evidence.selector import select_evidence
 from app.rag.planning.planner import plan_query
+from app.rag.reranking.model import rerank_candidates_with_model
 from app.rag.reranking.rule import rerank_candidates
 from app.rag.retrieval.dense import candidate_from_match
 from app.rag.retrieval.fusion import merge_candidates, merge_candidates_dense_primary
@@ -40,11 +41,24 @@ from app.rag.retrieval.hybrid import retrieve_candidates
 from app.rag.schemas import RAGDocument, RetrievalCandidate
 
 
-DEFAULT_PRODUCTION_LIKE_CASES_PATH = ROOT_DIR / "data" / "rag_eval" / "production_like_cases.jsonl"
-DEFAULT_PRODUCTION_LIKE_REPORT_PATH = ROOT_DIR / "data" / "rag_eval" / "production_like_eval_report.md"
-DEFAULT_PRODUCTION_LIKE_JSON_PATH = ROOT_DIR / "data" / "rag_eval" / "production_like_eval_results.json"
+DEFAULT_PRODUCTION_LIKE_CASES_PATH = ROOT_DIR / "data" / "rag_eval" / "production_hard_cases.jsonl"
+DEFAULT_PRODUCTION_LIKE_REPORT_PATH = ROOT_DIR / "data" / "rag_eval" / "production_hard_v8_rerank_report.md"
+DEFAULT_PRODUCTION_LIKE_JSON_PATH = ROOT_DIR / "data" / "rag_eval" / "production_hard_v8_rerank_results.json"
 DEFAULT_FAQ_PATH = ROOT_DIR / "data" / "jd_faq_clean.jsonl"
 DEFAULT_CHUNK_PATH = ROOT_DIR / "data" / "jd_faq_chunks.jsonl"
+WEAK_BM25_BOOST_KEYWORDS = {
+    "退款",
+    "运费",
+    "订单",
+    "发票",
+    "密码",
+    "售后",
+    "物流",
+    "账户",
+    "支付",
+    "商品",
+    "规则",
+}
 
 
 @dataclass(frozen=True)
@@ -55,20 +69,7 @@ class EvalVersion:
 
 
 EVAL_VERSIONS = [
-    # 这些版本用于做消融实验：不是线上都有独立实现，而是逐步打开能力。
-    # 通过 V0 到 V7 的指标变化，可以判断 BM25、Dense、Fusion、Rerank 各自是否有效。
-    EvalVersion("rag_v0_keyword", "RAG-V0 关键词基线", "字符串关键词重叠排序，不使用 BM25、向量、融合或重排。"),
-    EvalVersion("rag_v1_bm25_faq", "RAG-V1 BM25 FAQ", "只在 FAQ 级别文档上做 BM25 检索。"),
-    EvalVersion("rag_v2_dense_chunk", "RAG-V2 Dense Chunk", "只在 chunk 向量集合上做语义召回。"),
-    EvalVersion("rag_v3_dense_faq_chunk", "RAG-V3 Dense FAQ + Dense Chunk", "同时召回 FAQ 向量和 chunk 向量，按向量分数直接排序。"),
-    EvalVersion("rag_v4_dense_bm25_hybrid", "RAG-V4 Dense + BM25 混合检索", "Dense FAQ、Dense Chunk、BM25 多路结果直接拼接，并按通道分数排序。"),
-    EvalVersion("rag_v5_hybrid_fusion", "RAG-V5 混合检索 + Fusion", "在 V4 基础上按文档 ID 去重，合并来源和通道分数。"),
-    EvalVersion("rag_v5a_weighted_rrf", "RAG-V5a 加权 RRF", "Dense 通道权重保持 1.0，BM25 通道降权到 0.5，观察是否减少 BM25 噪声。"),
-    EvalVersion("rag_v5b_bm25_top5_rrf", "RAG-V5b BM25 Top5 + RRF", "只取 BM25 前 5 个候选参与 RRF，减少稀疏召回噪声进入融合。"),
-    EvalVersion("rag_v5c_dense_bm25_boost", "RAG-V5c Dense 主排序 + BM25 Boost", "Dense 负责主排序，BM25 只给同 FAQ 命中的 Dense 候选轻量加分。"),
-    EvalVersion("rag_v5d_dense_bm25_light_boost", "RAG-V5d Dense 主排序 + BM25 轻量 Boost", "Dense 负责主排序，BM25 同 FAQ 命中只加 0.02，进一步降低噪声。"),
-    EvalVersion("rag_v6_hybrid_fusion_rule_rerank", "RAG-V6 混合检索 + Fusion + Rule Rerank", "在 V5 基础上使用分类、关键词、通道命中等可解释规则重排。"),
-    EvalVersion("rag_v7_current", "RAG-V7 当前完整系统", "等价执行当前 run_rag_pipeline 的各组件，包含 query planning、混合检索、fusion、rule rerank 和 evidence selection。"),
+    EvalVersion("rag_v8a_dense_chunk_model_rerank", "RAG-V8a Dense Chunk + Model Rerank", "当前主链路：Dense Chunk top20 作为候选池，使用模型 rerank 重排。"),
 ]
 
 
@@ -129,6 +130,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--chunks-input", type=Path, default=DEFAULT_CHUNK_PATH)
     parser.add_argument("--output", type=Path, default=None)
     parser.add_argument("--json-output", type=Path, default=None)
+    parser.add_argument("--trace-output", type=Path, default=None, help="输出 V7 未命中样例的分阶段 trace Markdown。")
     parser.add_argument("--top-k", type=int, default=5)
     parser.add_argument("--dense-top-k", type=int, default=20)
     parser.add_argument("--sparse-top-k", type=int, default=20)
@@ -249,6 +251,18 @@ def query_dense_collection(
 
 def rank_candidates_by_dense(candidates: Iterable[RetrievalCandidate]) -> list[RetrievalCandidate]:
     return sorted(candidates, key=lambda item: item.dense_score or 0.0, reverse=True)
+
+
+def dedupe_candidates_by_id(candidates: Iterable[RetrievalCandidate]) -> list[RetrievalCandidate]:
+    """按候选 ID 去重，保留第一次出现的候选。"""
+    seen: set[str] = set()
+    deduped: list[RetrievalCandidate] = []
+    for candidate in candidates:
+        if candidate.id in seen:
+            continue
+        seen.add(candidate.id)
+        deduped.append(candidate)
+    return deduped
 
 
 def rank_candidates_for_v4(candidates: Iterable[RetrievalCandidate]) -> list[RetrievalCandidate]:
@@ -375,6 +389,52 @@ def rank_dense_with_bm25_boost(
         ranked_by_id[candidate.id] = candidate.model_copy(update={"final_score": round(score, 6)})
 
     return sorted(ranked_by_id.values(), key=lambda item: item.final_score or 0.0, reverse=True)
+
+
+def strong_query_keywords(keywords: list[str]) -> list[str]:
+    """返回适合触发 BM25 boost 的强关键词。
+
+    泛词如“退款、运费、订单、密码”在 FAQ 里出现太频繁，
+    用它们触发 BM25 boost 容易把错误候选推上来。
+    """
+    strong: list[str] = []
+    for keyword in keywords:
+        normalized = keyword.strip()
+        if not normalized or normalized in WEAK_BM25_BOOST_KEYWORDS:
+            continue
+        if len(normalized) <= 1:
+            continue
+        strong.append(normalized)
+    return strong
+
+
+def candidate_matches_any_keyword(candidate: RetrievalCandidate, keywords: list[str]) -> bool:
+    """判断候选是否命中强关键词，优先使用离线关键词，兜底看标题和正文。"""
+    if not keywords:
+        return False
+    document_keywords = set(candidate.keywords)
+    haystack = f"{candidate.category} {candidate.question} {candidate.text}".lower()
+    for keyword in keywords:
+        lowered = keyword.lower()
+        if keyword in document_keywords or lowered in haystack:
+            return True
+    return False
+
+
+def filter_sparse_by_strong_keywords(
+    sparse_candidates: Iterable[RetrievalCandidate],
+    *,
+    query_keywords: list[str],
+) -> list[RetrievalCandidate]:
+    """只保留命中强关键词的 BM25 候选，用于条件化 BM25 实验。"""
+    strong_keywords = strong_query_keywords(query_keywords)
+    if not strong_keywords:
+        return []
+    return [
+        candidate
+        for candidate in sparse_candidates
+        if candidate_matches_any_keyword(candidate, strong_keywords)
+    ]
 
 
 def candidate_to_result(candidate: RetrievalCandidate, rank: int) -> dict[str, Any]:
@@ -537,7 +597,17 @@ class RagEvaluator:
             plan = plan_query(case.query)
             return rerank_candidates(merged, plan)[: self.top_k]
 
-        if version_key == "rag_v7_current":
+        if version_key in {
+            "rag_v7a_planning_dense_chunk",
+            "rag_v7b_planning_dense_faq_chunk",
+            "rag_v7c_planning_dense_selection",
+            "rag_v7d_planning_dense_rerank",
+            "rag_v7e_planning_dense_conditional_bm25",
+            "rag_v7_current",
+            "rag_v8a_dense_chunk_model_rerank",
+            "rag_v8b_dense_faq_chunk_model_rerank",
+            "rag_v8c_dense_faq_chunk_bm25_model_rerank",
+        }:
             plan = plan_query(case.query)
             query_embedding = await self.embed_for_eval(plan.primary_query)
             channels = retrieve_candidates(
@@ -546,6 +616,59 @@ class RagEvaluator:
                 dense_top_k=self.dense_top_k,
                 sparse_top_k=self.sparse_top_k,
             )
+
+            if version_key in {
+                "rag_v8a_dense_chunk_model_rerank",
+                "rag_v8b_dense_faq_chunk_model_rerank",
+                "rag_v8c_dense_faq_chunk_bm25_model_rerank",
+            }:
+                dense_chunk = rank_candidates_by_dense(channels.dense_chunk)[:20]
+                dense_faq = rank_candidates_by_dense(channels.dense_faq)[:10]
+                sparse = channels.sparse[:10]
+                if version_key == "rag_v8a_dense_chunk_model_rerank":
+                    candidate_pool = dense_chunk
+                elif version_key == "rag_v8b_dense_faq_chunk_model_rerank":
+                    candidate_pool = [*dense_chunk, *dense_faq]
+                else:
+                    candidate_pool = [*dense_chunk, *dense_faq, *sparse]
+                ranked = rerank_candidates_with_model(
+                    plan.primary_query,
+                    dedupe_candidates_by_id(candidate_pool),
+                )
+                return ranked[: self.top_k]
+
+            if version_key == "rag_v7a_planning_dense_chunk":
+                return rank_candidates_by_dense(channels.dense_chunk)[: self.top_k]
+
+            dense_ranked = rank_candidates_by_dense([*channels.dense_faq, *channels.dense_chunk])
+
+            if version_key == "rag_v7b_planning_dense_faq_chunk":
+                return dense_ranked[: self.top_k]
+
+            if version_key == "rag_v7c_planning_dense_selection":
+                selection = select_evidence(
+                    dense_ranked,
+                    query=case.query,
+                    top_k=self.top_k,
+                    max_chars=self.max_context_chars,
+                )
+                return selection.contexts
+
+            if version_key == "rag_v7d_planning_dense_rerank":
+                return rerank_candidates(dense_ranked, plan)[: self.top_k]
+
+            if version_key == "rag_v7e_planning_dense_conditional_bm25":
+                filtered_sparse = filter_sparse_by_strong_keywords(
+                    channels.sparse,
+                    query_keywords=plan.keywords,
+                )
+                merged = merge_candidates_dense_primary(
+                    dense_ranked,
+                    filtered_sparse,
+                    same_faq_boost=0.02,
+                )
+                return merged[: self.top_k]
+
             # V7 需要和生产 pipeline 保持一致：
             # Dense 负责主排序，BM25 只对同 FAQ 命中的候选做 0.02 轻量 boost。
             merged = merge_candidates_dense_primary(
@@ -593,6 +716,40 @@ class RagEvaluator:
                 )
             )
         return VersionEvalResult(version=version, case_results=results)
+
+    async def trace_case(self, case: EvalCase) -> dict[str, Any]:
+        """输出 V8a 单个 case 的分阶段检索链路。"""
+        plan = plan_query(case.query)
+        query_embedding = await self.embed_for_eval(plan.primary_query)
+        dense_chunk = query_dense_collection(
+            query_embedding,
+            collection_name=settings.CHROMA_CHUNK_COLLECTION,
+            source="dense_chunk",
+            top_k=self.dense_top_k,
+        )
+        dense_ranked = rank_candidates_by_dense(dense_chunk)
+        reranked = rerank_candidates_with_model(plan.primary_query, dense_ranked)
+        selection = reranked[: self.top_k]
+
+        return {
+            "case_id": case.id,
+            "query": case.query,
+            "category": case.category,
+            "expected_faq_ids": case.expected_faq_ids,
+            "expected_titles": case.expected_titles,
+            "plan": {
+                "primary_query": plan.primary_query,
+                "category": plan.category,
+                "keywords": plan.keywords,
+                "needs_business_tool": plan.needs_business_tool,
+            },
+            "dense_top5": [candidate_to_result(candidate, index) for index, candidate in enumerate(dense_ranked[:5], start=1)],
+            "model_rerank_top5": [candidate_to_result(candidate, index) for index, candidate in enumerate(reranked[:5], start=1)],
+            "selection_top5": [
+                candidate_to_result(candidate, index)
+                for index, candidate in enumerate(selection[:5], start=1)
+            ],
+        }
 
 
 def pct(value: float) -> str:
@@ -658,6 +815,91 @@ def markdown_table(headers: list[str], rows: Iterable[Iterable[Any]]) -> str:
     return "\n".join(lines)
 
 
+def trace_stage_table(items: list[dict[str, Any]]) -> str:
+    """把某个阶段的 topN 候选格式化成 Markdown 表格。"""
+    return markdown_table(
+        ["rank", "faq_id", "标题", "分类", "dense", "bm25", "fusion", "final", "sources", "reasons"],
+        [
+            [
+                item.get("rank"),
+                item.get("faq_id"),
+                item.get("title"),
+                item.get("category"),
+                item.get("dense_score"),
+                item.get("sparse_score"),
+                item.get("fusion_score"),
+                item.get("final_score"),
+                ",".join(item.get("sources") or []),
+                "；".join(item.get("reasons") or []),
+            ]
+            for item in items
+        ],
+    )
+
+
+def build_trace_report(
+    *,
+    cases: list[EvalCase],
+    traces: list[dict[str, Any]],
+    generated_at: str,
+) -> str:
+    """构建 V7 未命中样例的分阶段 trace 报告。"""
+    case_by_id = {case.id: case for case in cases}
+    lines: list[str] = [
+        "# 京东 FAQ RAG 失败样例 Trace",
+        "",
+        f"生成时间：{generated_at}",
+        "",
+        f"trace case 数：{len(traces)}",
+        "",
+        "每个 case 展示 Planning、Dense Chunk、Model Rerank、Selection。用于判断正确 FAQ 是未召回，还是被模型重排降权。",
+        "",
+    ]
+
+    for trace in traces:
+        case = case_by_id.get(trace["case_id"])
+        expected_titles = trace.get("expected_titles") or (case.expected_titles if case else [])
+        plan = trace.get("plan", {})
+        lines.extend(
+            [
+                f"## {trace['case_id']}",
+                "",
+                f"Query：{trace['query']}",
+                "",
+                f"期望 FAQ：{'；'.join(expected_titles)}",
+                "",
+                "### Planning",
+                "",
+                markdown_table(
+                    ["primary_query", "category", "keywords", "needs_business_tool"],
+                    [
+                        [
+                            plan.get("primary_query"),
+                            plan.get("category"),
+                            ",".join(plan.get("keywords") or []),
+                            plan.get("needs_business_tool"),
+                        ]
+                    ],
+                ),
+                "",
+                "### Dense Top5",
+                "",
+                trace_stage_table(trace.get("dense_top5", [])),
+                "",
+                "### Model Rerank Top5",
+                "",
+                trace_stage_table(trace.get("model_rerank_top5", [])),
+                "",
+                "### Selection Top5",
+                "",
+                trace_stage_table(trace.get("selection_top5", [])),
+                "",
+            ]
+        )
+
+    return "\n".join(lines)
+
+
 def summarize_cases(cases: list[EvalCase]) -> dict[str, Any]:
     return {
         "total": len(cases),
@@ -690,7 +932,7 @@ def build_report(
         "",
         "## 评测口径",
         "",
-        "所有版本使用同一份评测集。V0 到 V7 是功能消融版本，不代表 Git 历史版本；它们用于观察每一步能力引入后的指标变化。",
+        "当前报告只评测线上主链路 V8a：Dense Chunk top20 召回后使用模型 rerank 重排。",
         "",
         "为降低 API 请求次数，同一个 query 文本的 embedding 会在评测脚本内复用。该缓存不改变召回结果，只影响脚本执行耗时。因此报告中的耗时用于观察评测运行成本，不应直接等同于线上端到端延迟。",
         "",
@@ -789,11 +1031,11 @@ def build_report(
             ]
         )
 
-    lines.extend(["## 当前完整系统未命中样例", ""])
+    lines.extend(["## 当前主链路未命中样例", ""])
     current = version_results[-1]
     misses = [item for item in current.case_results if item.metrics.hit_at_3 == 0]
     if not misses:
-        lines.append("RAG-V7 在 Recall@3 口径下没有未命中样例。")
+        lines.append("当前主链路在 Recall@3 口径下没有未命中样例。")
     else:
         lines.append(
             markdown_table(
@@ -903,6 +1145,16 @@ async def main_async() -> None:
     )
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(report, encoding="utf-8")
+    if args.trace_output is not None:
+        current = version_results[-1]
+        miss_case_ids = {item.case_id for item in current.case_results if item.metrics.hit_at_3 == 0}
+        cases_by_id = {case.id: case for case in cases}
+        traces = [await evaluator.trace_case(cases_by_id[case_id]) for case_id in sorted(miss_case_ids)]
+        args.trace_output.parent.mkdir(parents=True, exist_ok=True)
+        args.trace_output.write_text(
+            build_trace_report(cases=cases, traces=traces, generated_at=generated_at),
+            encoding="utf-8",
+        )
     print(f"完成。report={args.output} json={args.json_output}")
 
 

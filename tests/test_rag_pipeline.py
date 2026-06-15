@@ -195,87 +195,92 @@ def test_sparse_retrieval_uses_category_as_soft_signal_only(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_pipeline_composes_retrieval_fusion_rerank_and_selection(monkeypatch):
+async def test_pipeline_uses_v8a_dense_chunk_model_rerank(monkeypatch):
     from app.rag.pipeline import run_rag_pipeline
-    from app.rag.retrieval.hybrid import RetrievalChannels
 
     dense = RetrievalCandidate(
         id="dense",
         faq_id="dense",
-        doc_type="faq",
+        doc_type="chunk",
         category="物流配送",
         question="生鲜拒收规则",
         text="生鲜暂不支持拒收。",
         url="https://example.com/dense",
         dense_score=0.8,
-        sources=["dense_faq"],
+        sources=["dense_chunk"],
     )
-    sparse = dense.model_copy(update={"dense_score": None, "sparse_score": 1.0, "sources": ["bm25"]})
-
-    async def fake_embed_query(query: str):
-        return [0.1, 0.2]
-
-    def fake_retrieve_candidates(plan, query_embedding, *, dense_top_k, sparse_top_k):
-        assert plan.primary_query == "生鲜商品可以拒收吗"
-        assert query_embedding == [0.1, 0.2]
-        assert dense_top_k == 5
-        assert sparse_top_k == 5
-        return RetrievalChannels(dense_faq=[dense], dense_chunk=[], sparse=[sparse])
-
-    monkeypatch.setattr("app.rag.pipeline.embed_query", fake_embed_query)
-    monkeypatch.setattr("app.rag.pipeline.retrieve_candidates", fake_retrieve_candidates)
-
-    trace = await run_rag_pipeline("生鲜商品可以拒收吗？", top_k=1, dense_top_k=5, sparse_top_k=5)
-
-    assert trace.analysis.primary_query == "生鲜商品可以拒收吗"
-    assert trace.dense_faq == [dense]
-    assert trace.sparse == [sparse]
-    assert len(trace.merged) == 1
-    assert trace.reranked[0].id == "dense"
-    assert trace.selection.contexts[0].id == "dense"
-
-
-@pytest.mark.asyncio
-async def test_pipeline_uses_dense_primary_merge_for_v7_fusion_step(monkeypatch):
-    from app.rag.pipeline import run_rag_pipeline
-    from app.rag.retrieval.hybrid import RetrievalChannels
-
-    dense = RetrievalCandidate(
-        id="dense",
-        faq_id="dense",
-        doc_type="faq",
-        category="物流配送",
-        question="生鲜拒收规则",
-        text="生鲜暂不支持拒收。",
-        url="https://example.com/dense",
-        dense_score=0.8,
-        sources=["dense_faq"],
-    )
-    sparse = dense.model_copy(update={"dense_score": None, "sparse_score": 1.0, "sources": ["bm25"]})
     seen = {}
 
     async def fake_embed_query(query: str):
         return [0.1, 0.2]
 
-    def fake_retrieve_candidates(plan, query_embedding, *, dense_top_k, sparse_top_k):
-        return RetrievalChannels(dense_faq=[dense], dense_chunk=[], sparse=[sparse])
+    def fake_retrieve_dense_chunks(plan, query_embedding, *, top_k):
+        assert plan.primary_query == "生鲜商品可以拒收吗"
+        assert query_embedding == [0.1, 0.2]
+        assert top_k == 5
+        return [dense]
 
-    def fake_merge_candidates_dense_primary(dense_candidates, sparse_candidates, *, same_faq_boost):
-        seen["dense_candidates"] = list(dense_candidates)
-        seen["sparse_candidates"] = list(sparse_candidates)
-        seen["same_faq_boost"] = same_faq_boost
-        return [dense.model_copy(update={"final_score": 0.82, "sources": ["dense_faq", "bm25"]})]
+    def fake_rerank_candidates_with_model(query, candidates):
+        seen["query"] = query
+        seen["candidates"] = list(candidates)
+        return [dense.model_copy(update={"final_score": 0.91, "rerank_reasons": ["model_rerank:0.910000"]})]
 
     monkeypatch.setattr("app.rag.pipeline.embed_query", fake_embed_query)
-    monkeypatch.setattr("app.rag.pipeline.retrieve_candidates", fake_retrieve_candidates)
-    monkeypatch.setattr("app.rag.pipeline.merge_candidates_dense_primary", fake_merge_candidates_dense_primary)
+    monkeypatch.setattr("app.rag.pipeline.retrieve_dense_chunks", fake_retrieve_dense_chunks)
+    monkeypatch.setattr("app.rag.pipeline.rerank_candidates_with_model", fake_rerank_candidates_with_model)
 
     trace = await run_rag_pipeline("生鲜商品可以拒收吗？", top_k=1, dense_top_k=5, sparse_top_k=5)
 
-    assert seen["dense_candidates"] == [dense]
-    assert seen["sparse_candidates"] == [sparse]
-    assert seen["same_faq_boost"] == 0.02
-    assert trace.merged[0].final_score == 0.82
+    assert trace.analysis.primary_query == "生鲜商品可以拒收吗"
+    assert trace.dense_faq == []
+    assert trace.dense_chunk == [dense]
+    assert trace.sparse == []
+    assert trace.merged == [dense]
+    assert seen["query"] == "生鲜商品可以拒收吗"
+    assert seen["candidates"] == [dense]
+    assert trace.reranked[0].id == "dense"
+    assert trace.reranked[0].final_score == 0.91
+    assert trace.selection.contexts[0].id == "dense"
+
+
+@pytest.mark.asyncio
+async def test_pipeline_does_not_use_sparse_or_rule_rerank(monkeypatch):
+    from app.rag.pipeline import run_rag_pipeline
+
+    dense = RetrievalCandidate(
+        id="dense",
+        faq_id="dense",
+        doc_type="chunk",
+        category="物流配送",
+        question="生鲜拒收规则",
+        text="生鲜暂不支持拒收。",
+        url="https://example.com/dense",
+        dense_score=0.8,
+        sources=["dense_chunk"],
+    )
+
+    async def fake_embed_query(query: str):
+        return [0.1, 0.2]
+
+    def fake_retrieve_dense_chunks(plan, query_embedding, *, top_k):
+        return [dense]
+
+    def fake_rerank_candidates_with_model(query, candidates):
+        return list(candidates)
+
+    def forbidden(*args, **kwargs):
+        raise AssertionError("V8a 主链路不应调用 BM25/Fusion/Rule rerank")
+
+    monkeypatch.setattr("app.rag.pipeline.embed_query", fake_embed_query)
+    monkeypatch.setattr("app.rag.pipeline.retrieve_dense_chunks", fake_retrieve_dense_chunks)
+    monkeypatch.setattr("app.rag.pipeline.rerank_candidates_with_model", fake_rerank_candidates_with_model)
+    monkeypatch.setattr("app.rag.retrieval.sparse.retrieve_sparse", forbidden)
+    monkeypatch.setattr("app.rag.retrieval.fusion.merge_candidates_dense_primary", forbidden)
+    monkeypatch.setattr("app.rag.reranking.rule.rerank_candidates", forbidden)
+
+    trace = await run_rag_pipeline("生鲜商品可以拒收吗？", top_k=1, dense_top_k=5, sparse_top_k=5)
+
+    assert trace.selection.contexts == [dense]
 
 
 def test_reranker_prefers_category_and_keyword_overlap():

@@ -63,3 +63,23 @@ def retrieve_dense(
         category=None,
     )
     return dense_faq, dense_chunk
+
+
+def retrieve_dense_chunks(
+    plan: RetrievalPlan,
+    query_embedding: list[float],
+    *,
+    top_k: int,
+) -> list[RetrievalCandidate]:
+    """只从 chunk 级别 Chroma 集合召回候选。
+
+    V8a 主链路只使用 Dense Chunk topN，再交给模型 rerank。
+    不再额外召回 FAQ 级别向量，避免 FAQ 粗粒度候选干扰排序。
+    """
+    return _query_chroma_candidates(
+        query_embedding,
+        collection_name=settings.CHROMA_CHUNK_COLLECTION,
+        source="dense_chunk",
+        top_k=top_k,
+        category=None,
+    )

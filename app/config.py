@@ -33,6 +33,13 @@ class Settings:
     CHROMA_DOC_COLLECTION: str = os.getenv("CHROMA_DOC_COLLECTION", "jd_faq_docs")
     BM25_INDEX_PATH: str = os.getenv("BM25_INDEX_PATH", "data/jd_faq_bm25.pkl")
     KEYWORD_VOCAB_PATH: str = os.getenv("KEYWORD_VOCAB_PATH", "data/jd_faq_keyword_vocab.json")
+    RERANK_MODEL: str = os.getenv("RERANK_MODEL", "gte-rerank-v2")
+    RERANK_API_KEY: Optional[str] = os.getenv("RERANK_API_KEY", EMBEDDING_API_KEY)
+    RERANK_ENDPOINT: str = os.getenv(
+        "RERANK_ENDPOINT",
+        "https://dashscope.aliyuncs.com/api/v1/services/rerank/text-rerank/text-rerank",
+    )
+    RERANK_TIMEOUT_SECONDS: float = float(os.getenv("RERANK_TIMEOUT_SECONDS", "30"))
 
     # ── 摘要压缩专用配置（默认复用主链路，可单独配以隔离速率配额）──
     LLM_SUMMARY_MODEL: str = os.getenv("LLM_SUMMARY_MODEL", LLM_MODEL)
