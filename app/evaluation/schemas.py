@@ -1,0 +1,105 @@
+"""答案级评测的数据契约。"""
+
+from __future__ import annotations
+
+from typing import Literal
+
+from pydantic import BaseModel, Field, field_validator, model_validator
+
+
+class EvidenceLabel(BaseModel):
+    """一条人工复核后的 FAQ 相关性标注。"""
+
+    faq_id: str = Field(min_length=1)
+    title: str = Field(min_length=1)
+    reason: str = Field(min_length=1)
+
+
+class RelevanceLabels(BaseModel):
+    """required / acceptable / insufficient 四级口径中的 FAQ 三级列表。
+
+    no_answer 属于 case 级 knowledge_status，因此不在这里重复表达。
+    """
+
+    required: list[EvidenceLabel] = Field(default_factory=list)
+    acceptable: list[EvidenceLabel] = Field(default_factory=list)
+    insufficient: list[EvidenceLabel] = Field(default_factory=list)
+
+    def strict_ids(self) -> set[str]:
+        return {item.faq_id for item in self.required}
+
+    def acceptable_ids(self) -> set[str]:
+        return self.strict_ids() | {item.faq_id for item in self.acceptable}
+
+    def all_ids(self) -> set[str]:
+        return self.acceptable_ids() | {item.faq_id for item in self.insufficient}
+
+    @model_validator(mode="after")
+    def validate_unique_faq_labels(self):
+        ids = [
+            item.faq_id
+            for group in (self.required, self.acceptable, self.insufficient)
+            for item in group
+        ]
+        if len(ids) != len(set(ids)):
+            raise ValueError("同一个 FAQ ID 不能在多个相关性等级中重复标注")
+        return self
+
+
+class AnswerEvalCase(BaseModel):
+    """一条 v2 端到端评测样例。"""
+
+    id: str = Field(min_length=1)
+    query: str = Field(min_length=1)
+    category: str = Field(min_length=1)
+    difficulty: str = Field(min_length=1)
+    tags: list[str]
+    source: str = Field(min_length=1)
+    scenario_type: str = Field(min_length=1)
+    expected_behavior: Literal["rag", "business_tool", "no_answer"]
+    knowledge_status: Literal["answerable", "no_answer"]
+    relevance_labels: RelevanceLabels
+    answer_key_points: list[str]
+    forbidden_claims: list[str]
+    expected_tools: list[str]
+    acceptable_refusal_patterns: list[str]
+    annotation_notes: str
+    annotation_version: Literal["v2"]
+    legacy_expected_faq_ids: list[str] = Field(default_factory=list)
+    legacy_expected_titles: list[str] = Field(default_factory=list)
+
+    @field_validator(
+        "answer_key_points",
+        "forbidden_claims",
+        "expected_tools",
+        "acceptable_refusal_patterns",
+    )
+    @classmethod
+    def validate_non_blank_list_items(cls, values: list[str]) -> list[str]:
+        if any(not value.strip() for value in values):
+            raise ValueError("列表项不能为空")
+        return values
+
+    @model_validator(mode="after")
+    def validate_behavior_contract(self):
+        labels = self.relevance_labels
+        if not self.answer_key_points:
+            raise ValueError("answer_key_points 不能为空")
+        if self.knowledge_status == "no_answer" and (labels.required or labels.acceptable):
+            raise ValueError("no_answer case 不能包含 required 或 acceptable 证据")
+        if (
+            self.expected_behavior == "rag"
+            and self.knowledge_status == "answerable"
+            and not labels.acceptable_ids()
+        ):
+            raise ValueError("answerable rag case 必须包含 required 或 acceptable 证据")
+        if self.expected_behavior == "business_tool" and not self.expected_tools:
+            raise ValueError("business_tool case 必须提供 expected_tools")
+        if self.expected_behavior != "business_tool" and self.expected_tools:
+            raise ValueError("只有 business_tool case 可以提供 expected_tools")
+        if self.expected_behavior == "no_answer":
+            if self.knowledge_status != "no_answer":
+                raise ValueError("no_answer behavior 必须使用 no_answer knowledge_status")
+            if not self.acceptable_refusal_patterns:
+                raise ValueError("no_answer behavior 必须提供 acceptable_refusal_patterns")
+        return self
