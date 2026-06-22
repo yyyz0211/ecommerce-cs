@@ -1,7 +1,7 @@
 # RAG 评测标注清理与答案级评测设计
 
 **日期：** 2026-06-21  
-**状态：** 待用户审核  
+**状态：** 已确认
 **适用系统：** 京东 FAQ RAG 与电商客服 Agent
 
 ## 1. 目标
@@ -155,6 +155,14 @@ RAG case 使用 `relevance_labels` 标注 FAQ：
 - 异常类型与重试记录。
 
 Runner 不把执行异常转成普通无答案。异常 case 单独计入 `execution_error_rate`。
+
+在线 Runner 必须连接独立评测数据库：
+
+- 使用显式配置 `EVAL_DATABASE_URL`，不得默认复用 `DATABASE_URL`。
+- 启动时规范化比较两个 URL；相同则立即失败。
+- 评测库使用固定用户、订单、物流和售后种子数据，使工具结果可复现。
+- 每条 case 使用独立会话，避免记忆和任务状态串扰。
+- 每次全量运行前重建评测种子数据，允许 `submit_after_sale` 等写操作，但只能写入评测库。
 
 ### 5.3 Deterministic Evaluator
 
