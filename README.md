@@ -255,6 +255,43 @@ python3 scripts/rag_eval.py \
 | Category@1 | 100.0% |
 | 平均评测耗时 | 1671.2 ms |
 
+除 60 条纯检索高难集外，仓库还包含一组独立的端到端范围集：
+
+```text
+data/rag_eval/expanded_scope_cases.jsonl
+```
+
+该数据集包含 40 条 case：20 条 RAG、10 条业务工具路由、10 条无答案，覆盖多意图、错别字/口语、提示注入、业务路由和范围外请求。它不会并入现有 Recall 趋势，避免把工具路由或拒答问题错误统计为检索失败。`expected_behavior`、`expected_tools` 和 `scenario_type` 字段用于后续 Agent 端到端评测。
+
+### 答案级端到端评测
+
+答案级评测使用清理后的 v2 标注，分别输出确定性规则指标、Quality Judge 和 Faithfulness Judge，不合并为单一总分：
+
+```text
+data/rag_eval/production_hard_cases_v2.jsonl
+data/rag_eval/expanded_scope_cases_v2.jsonl
+```
+
+评测会真实调用 Agent、RAG、Embedding、Rerank 和两个 LLM Judge。业务工具可能产生写操作，因此必须配置独立评测数据库；程序会拒绝与 `DATABASE_URL` 指向相同数据库的配置。
+
+```bash
+EVAL_DATABASE_URL=mysql+aiomysql://root@localhost:3306/ecommerce_cs_eval \
+python3 scripts/rag_answer_eval.py --reset-eval-db --repetitions 3
+```
+
+常用参数：
+
+- `--limit N`：只运行前 N 条。
+- `--resume RUN_ID`：从已有 checkpoint 续跑。
+- `--retry-errors`：续跑时重新执行失败 case。
+- `--judge-model MODEL`：覆盖 Judge 模型。
+
+每次运行输出到 `data/rag_eval/answer_runs/<run-id>/`：
+
+- `checkpoint.jsonl`：逐 case 原子落盘，可用于续跑。
+- `results.json`：完整证据、工具轨迹、规则指标和 Judge 原始结果。
+- `report.md`：检索、路由、答案质量、忠实度、拒答、安全、延迟和错误摘要。
+
 ## RAG 调试
 
 可以使用 CLI 查看单条 query 的检索链路：
