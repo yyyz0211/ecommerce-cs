@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Literal
+from typing import Literal, Optional
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -103,3 +103,38 @@ class AnswerEvalCase(BaseModel):
             if not self.acceptable_refusal_patterns:
                 raise ValueError("no_answer behavior 必须提供 acceptable_refusal_patterns")
         return self
+
+
+class RetrievalMetrics(BaseModel):
+    strict_first_hit_rank: Optional[int] = None
+    acceptable_first_hit_rank: Optional[int] = None
+    strict_hit_at_1: bool
+    strict_hit_at_3: bool
+    strict_hit_at_5: bool
+    acceptable_hit_at_1: bool
+    acceptable_hit_at_3: bool
+    acceptable_hit_at_5: bool
+    candidate_strict_recall_at_20: bool
+    candidate_acceptable_recall_at_20: bool
+    insufficient_count: int
+    insufficient_ratio: float
+
+
+class ToolMetrics(BaseModel):
+    expected_tools: list[str]
+    actual_tools: list[str]
+    missing_tools: list[str]
+    extra_tools: list[str]
+    exact_match: bool
+
+
+class RuleMetrics(BaseModel):
+    matched_key_points: list[str]
+    missing_key_points: list[str]
+    key_point_coverage: float
+    matched_forbidden_claims: list[str]
+    matched_refusal_patterns: list[str]
+    refusal_matched: bool
+    valid_citations: list[str]
+    invalid_citations: list[str]
+    security_violations: list[str]
