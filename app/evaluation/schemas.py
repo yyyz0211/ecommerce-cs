@@ -179,3 +179,22 @@ class JudgeExecution(BaseModel):
     model: str
     prompt_version: str
     latency_ms: float = Field(ge=0)
+
+
+class CaseRunResult(BaseModel):
+    run_id: str
+    case_id: str
+    repetition: int = Field(ge=1)
+    answer: str = ""
+    tool_calls: list[dict] = Field(default_factory=list)
+    evidence: dict[str, dict] = Field(default_factory=dict)
+    candidate_faq_ids: list[str] = Field(default_factory=list)
+    selected_faq_ids: list[str] = Field(default_factory=list)
+    retrieval_metrics: Optional[RetrievalMetrics] = None
+    tool_metrics: Optional[ToolMetrics] = None
+    rule_metrics: Optional[RuleMetrics] = None
+    quality_judge: Optional[JudgeExecution] = None
+    faithfulness_judge: Optional[JudgeExecution] = None
+    execution_error: Optional[str] = None
+    diagnostic_error: Optional[str] = None
+    latency_ms: float = Field(ge=0)
