@@ -12,6 +12,7 @@ load_dotenv(".env", override=True)
 class Settings:
     # --- 数据库 ---
     DATABASE_URL: str = os.getenv("DATABASE_URL", "mysql+aiomysql://root@localhost:3306/ecommerce_cs")
+    EVAL_DATABASE_URL: Optional[str] = os.getenv("EVAL_DATABASE_URL")
 
     # --- JWT ---
     SECRET_KEY: str = os.getenv("SECRET_KEY", "your-secret-key-change-in-production")
