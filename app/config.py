@@ -23,6 +23,13 @@ class Settings:
     OPENAI_BASE_URL: Optional[str] = os.getenv("OPENAI_BASE_URL")
     LLM_MODEL: str = os.getenv("LLM_MODEL", "gpt-4o-mini")
 
+    # --- Answer Evaluation / LLM Judge ---
+    ANSWER_JUDGE_MODEL: str = os.getenv("ANSWER_JUDGE_MODEL", LLM_MODEL)
+    ANSWER_JUDGE_API_KEY: Optional[str] = os.getenv("ANSWER_JUDGE_API_KEY", OPENAI_API_KEY)
+    ANSWER_JUDGE_BASE_URL: Optional[str] = os.getenv("ANSWER_JUDGE_BASE_URL", OPENAI_BASE_URL)
+    ANSWER_JUDGE_TIMEOUT_SECONDS: float = float(os.getenv("ANSWER_JUDGE_TIMEOUT_SECONDS", "60"))
+    ANSWER_JUDGE_MAX_RETRIES: int = int(os.getenv("ANSWER_JUDGE_MAX_RETRIES", "2"))
+
     # --- RAG / Query Rewrite ---
     RAG_QUERY_REWRITE_ENABLED: bool = os.getenv("RAG_QUERY_REWRITE_ENABLED", "true").lower() in {"1", "true", "yes", "on"}
     RAG_QUERY_REWRITE_MODEL: str = os.getenv("RAG_QUERY_REWRITE_MODEL", LLM_MODEL)

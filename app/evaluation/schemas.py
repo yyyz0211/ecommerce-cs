@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Literal, Optional
+from typing import Literal, Optional, Union
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
@@ -138,3 +138,44 @@ class RuleMetrics(BaseModel):
     valid_citations: list[str]
     invalid_citations: list[str]
     security_violations: list[str]
+
+
+class QualityJudgeResult(BaseModel):
+    correctness: int = Field(ge=0, le=4)
+    completeness: int = Field(ge=0, le=4)
+    relevance: int = Field(ge=0, le=4)
+    actionability: int = Field(ge=0, le=4)
+    behavior_correct: bool
+    missing_key_points: list[str]
+    violated_forbidden_claims: list[str]
+    reason: str
+
+
+class ClaimAssessment(BaseModel):
+    claim: str
+    support_status: Literal[
+        "supported",
+        "partially_supported",
+        "unsupported",
+        "contradicted",
+    ]
+    evidence_ids: list[str]
+    reason: str
+
+
+class FaithfulnessJudgeResult(BaseModel):
+    claims: list[ClaimAssessment]
+    faithfulness_score: int = Field(ge=0, le=4)
+    citation_correct: bool
+    reason: str
+
+
+class JudgeExecution(BaseModel):
+    judge_type: Literal["quality", "faithfulness"]
+    result: Optional[Union[QualityJudgeResult, FaithfulnessJudgeResult]] = None
+    judge_error: Optional[str] = None
+    raw_responses: list[str] = Field(default_factory=list)
+    attempts: int = Field(ge=0)
+    model: str
+    prompt_version: str
+    latency_ms: float = Field(ge=0)
