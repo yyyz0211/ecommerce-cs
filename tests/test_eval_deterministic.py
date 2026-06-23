@@ -70,6 +70,13 @@ def test_tool_metrics_report_missing_and_extra_tools():
     assert metrics.extra_tools == ["search_faq_knowledge"]
 
 
+def test_rag_behavior_implicitly_expects_rag_tool():
+    metrics = evaluate_tools(case_with_levels(), ["search_faq_knowledge"])
+
+    assert metrics.exact_match is True
+    assert metrics.expected_tools == ["search_faq_knowledge"]
+
+
 def test_answer_rules_require_citations_to_match_evidence_urls():
     case = case_with_levels()
     answer = (

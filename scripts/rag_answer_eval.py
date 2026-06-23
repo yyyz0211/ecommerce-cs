@@ -30,6 +30,7 @@ from app.evaluation.runner import (
     AnswerEvaluationRunner,
     append_checkpoint,
     completed_checkpoint_keys,
+    latest_checkpoint_records,
     load_checkpoint_records,
 )
 from app.models.user import User
@@ -185,11 +186,11 @@ async def main_async(args: argparse.Namespace) -> None:
                 append_checkpoint(checkpoint_path, result.model_dump(mode="json"))
                 print(f"[{repetition}/{args.repetitions}] {case.id}", flush=True)
 
-        final_records = [
+        final_records = latest_checkpoint_records([
             record
             for record in load_checkpoint_records(checkpoint_path)
             if record.get("run_id") == run_id
-        ]
+        ])
         payload = build_result_payload(
             run_id=run_id,
             cases=cases,

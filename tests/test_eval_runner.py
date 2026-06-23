@@ -9,6 +9,7 @@ from app.evaluation.runner import (
     append_checkpoint,
     completed_checkpoint_keys,
     extract_actual_evidence,
+    latest_checkpoint_records,
     load_checkpoint_records,
 )
 from app.evaluation.schemas import (
@@ -168,3 +169,12 @@ def test_retry_errors_retries_nested_judge_errors():
     ]
 
     assert completed_checkpoint_keys(records, retry_errors=True) == set()
+
+
+def test_latest_checkpoint_records_replace_retried_attempt():
+    records = [
+        {"run_id": "r", "case_id": "c1", "repetition": 1, "execution_error": "old"},
+        {"run_id": "r", "case_id": "c1", "repetition": 1, "execution_error": None},
+    ]
+
+    assert latest_checkpoint_records(records) == [records[1]]

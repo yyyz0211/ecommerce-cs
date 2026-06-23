@@ -223,3 +223,18 @@ def completed_checkpoint_keys(
             (str(record["run_id"]), str(record["case_id"]), int(record["repetition"]))
         )
     return completed
+
+
+def latest_checkpoint_records(
+    records: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """同一 case repetition 重试时只保留最后一次结果用于聚合。"""
+    latest: dict[tuple[str, str, int], dict[str, Any]] = {}
+    for record in records:
+        key = (
+            str(record["run_id"]),
+            str(record["case_id"]),
+            int(record["repetition"]),
+        )
+        latest[key] = record
+    return list(latest.values())

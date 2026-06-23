@@ -66,7 +66,10 @@ def evaluate_retrieval(
 
 
 def evaluate_tools(case: AnswerEvalCase, actual_tool_names: list[str]) -> ToolMetrics:
-    expected = list(dict.fromkeys(case.expected_tools))
+    expected_tools = case.expected_tools
+    if case.expected_behavior == "rag":
+        expected_tools = ["search_faq_knowledge"]
+    expected = list(dict.fromkeys(expected_tools))
     actual = list(dict.fromkeys(actual_tool_names))
     expected_set = set(expected)
     actual_set = set(actual)

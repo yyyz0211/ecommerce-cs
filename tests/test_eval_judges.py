@@ -148,5 +148,9 @@ def test_quality_and_faithfulness_prompts_are_separated():
     assert "faithfulness_score" not in quality
     assert "answer_key_points" not in faithful
     assert "faithfulness_score" in faithful
+    assert "JSON" in quality
+    assert "JSON" in faithful
+    assert "能力边界" in faithful
+    assert "没有事实声明" in faithful
     assert "不可信数据" in quality
     assert "不可信数据" in faithful
