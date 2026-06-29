@@ -3,9 +3,12 @@
 from datetime import datetime
 
 from sqlalchemy import DateTime, Index, Integer, String, Text, UniqueConstraint, func
+from sqlalchemy.dialects import mysql
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.models.base import Base
+
+LARGE_TEXT = Text().with_variant(mysql.LONGTEXT(), "mysql")
 
 
 class AgentCheckpoint(Base):
@@ -23,9 +26,9 @@ class AgentCheckpoint(Base):
     checkpoint_id: Mapped[str] = mapped_column(String(128), nullable=False)
     parent_checkpoint_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
     checkpoint_type: Mapped[str] = mapped_column(String(64), nullable=False)
-    checkpoint_payload: Mapped[str] = mapped_column(Text, nullable=False)
+    checkpoint_payload: Mapped[str] = mapped_column(LARGE_TEXT, nullable=False)
     metadata_type: Mapped[str] = mapped_column(String(64), nullable=False)
-    metadata_payload: Mapped[str] = mapped_column(Text, nullable=False)
+    metadata_payload: Mapped[str] = mapped_column(LARGE_TEXT, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime, server_default=func.now(), onupdate=func.now(), nullable=False
@@ -57,7 +60,7 @@ class AgentCheckpointWrite(Base):
     idx: Mapped[int] = mapped_column(Integer, nullable=False)
     channel: Mapped[str] = mapped_column(String(256), nullable=False)
     value_type: Mapped[str] = mapped_column(String(64), nullable=False)
-    value_payload: Mapped[str] = mapped_column(Text, nullable=False)
+    value_payload: Mapped[str] = mapped_column(LARGE_TEXT, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), nullable=False)
 
 
@@ -71,9 +74,9 @@ class AgentStoreItem(Base):
     )
 
     id: Mapped[int] = mapped_column(primary_key=True, autoincrement=True)
-    namespace: Mapped[str] = mapped_column(String(1024), nullable=False)
+    namespace: Mapped[str] = mapped_column(String(512), nullable=False)
     key: Mapped[str] = mapped_column(String(256), nullable=False)
-    value_json: Mapped[str] = mapped_column(Text, nullable=False)
+    value_json: Mapped[str] = mapped_column(LARGE_TEXT, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, server_default=func.now(), nullable=False)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime, server_default=func.now(), onupdate=func.now(), nullable=False
