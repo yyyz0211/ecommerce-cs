@@ -7,7 +7,7 @@ from typing import Any
 
 
 def encode_typed_json(value: Any) -> tuple[str, str]:
-    return "json", json.dumps(value, ensure_ascii=False, separators=(",", ":"), default=str)
+    return "json", json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
 
 
 def decode_typed_json(type_name: str, payload: str) -> Any:
