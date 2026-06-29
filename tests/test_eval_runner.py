@@ -146,6 +146,49 @@ async def test_runner_returns_structured_error_and_does_not_raise():
     assert result.answer == ""
 
 
+@pytest.mark.asyncio
+async def test_no_answer_rag_case_keeps_diagnostics_but_is_excluded_from_recall():
+    payload = valid_rag_case(
+        knowledge_status="no_answer",
+        relevance_labels={"required": [], "acceptable": [], "insufficient": []},
+        acceptable_refusal_patterns=["无法确认"],
+    )
+    case = AnswerEvalCase.model_validate(payload)
+
+    async def fake_agent(**kwargs):
+        return SimpleNamespace(reply="无法确认", tool_calls=[])
+
+    async def fake_rag(query, **kwargs):
+        return SimpleNamespace(
+            dense_chunk=[SimpleNamespace(faq_id="weak")],
+            selection=SimpleNamespace(contexts=[SimpleNamespace(faq_id="weak")]),
+        )
+
+    async def fake_judge(*args, **kwargs):
+        return judge_execution("quality")
+
+    async def fake_conversation(db, user):
+        return SimpleNamespace(id=1)
+
+    runner = AnswerEvaluationRunner(
+        agent_runner=fake_agent,
+        rag_runner=fake_rag,
+        quality_judge=fake_judge,
+        faithfulness_judge=fake_judge,
+        conversation_factory=fake_conversation,
+    )
+    result = await runner.run_case(
+        case,
+        run_id="r",
+        repetition=1,
+        db=SimpleNamespace(),
+        user=SimpleNamespace(id=7),
+    )
+
+    assert result.candidate_faq_ids == ["weak"]
+    assert result.retrieval_metrics is None
+
+
 def test_checkpoint_round_trip_and_truncated_tail(tmp_path):
     path = tmp_path / "checkpoint.jsonl"
     append_checkpoint(path, {"run_id": "r", "case_id": "c1", "repetition": 1})

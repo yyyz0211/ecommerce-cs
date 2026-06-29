@@ -108,6 +108,8 @@ class AnswerEvalCase(BaseModel):
 class RetrievalMetrics(BaseModel):
     strict_first_hit_rank: Optional[int] = None
     acceptable_first_hit_rank: Optional[int] = None
+    strict_mrr: float
+    acceptable_mrr: float
     strict_hit_at_1: bool
     strict_hit_at_3: bool
     strict_hit_at_5: bool

@@ -65,7 +65,7 @@ async def run_rag_pipeline(
         dense_chunk=dense_chunk,
         sparse=[],
         merged=dense_chunk,
-        reranked=reranked,
+        reranked=selected,
         selection=selection,
         timings_ms={**timings_ms, "total": _elapsed_ms(total_start)},
     )

@@ -136,7 +136,7 @@ class AnswerEvaluationRunner:
         tool_names = [call.name for call in tool_calls]
         retrieval_metrics = (
             evaluate_retrieval(case, selected_faq_ids, candidate_faq_ids)
-            if case.expected_behavior == "rag"
+            if case.expected_behavior == "rag" and case.knowledge_status == "answerable"
             else None
         )
         tool_metrics = evaluate_tools(case, tool_names)

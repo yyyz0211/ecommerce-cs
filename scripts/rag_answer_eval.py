@@ -55,6 +55,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--retry-errors", action="store_true")
     parser.add_argument("--reset-eval-db", action="store_true")
     parser.add_argument("--judge-model", default=None)
+    parser.add_argument("--concurrency", type=int, default=1)
     return parser
 
 
@@ -131,6 +132,8 @@ async def main_async(args: argparse.Namespace) -> None:
         cases = cases[: args.limit]
     if args.repetitions < 1:
         raise ValueError("--repetitions 必须大于等于 1")
+    if args.concurrency < 1:
+        raise ValueError("--concurrency 必须大于等于 1")
 
     validate_startup_config(
         eval_database_url=settings.EVAL_DATABASE_URL,
@@ -167,11 +170,13 @@ async def main_async(args: argparse.Namespace) -> None:
             faithfulness_judge=partial(run_faithfulness_judge, model=judge_model),
         )
 
-        for repetition in range(1, args.repetitions + 1):
-            for case in cases:
+        semaphore = asyncio.Semaphore(args.concurrency)
+
+        async def run_single(case, repetition):
+            async with semaphore:
                 key = (run_id, case.id, repetition)
                 if key in completed:
-                    continue
+                    return
                 async with session_factory() as db:
                     user = await db.get(User, user_id)
                     if user is None:
@@ -185,6 +190,11 @@ async def main_async(args: argparse.Namespace) -> None:
                     )
                 append_checkpoint(checkpoint_path, result.model_dump(mode="json"))
                 print(f"[{repetition}/{args.repetitions}] {case.id}", flush=True)
+
+        for repetition in range(1, args.repetitions + 1):
+            await asyncio.gather(
+                *(run_single(case, repetition) for case in cases)
+            )
 
         final_records = latest_checkpoint_records([
             record
@@ -202,6 +212,7 @@ async def main_async(args: argparse.Namespace) -> None:
                 "embedding_model": settings.EMBEDDING_MODEL,
                 "rerank_model": settings.RERANK_MODEL,
                 "repetitions": args.repetitions,
+                "concurrency": args.concurrency,
             },
         )
         results_path.write_text(

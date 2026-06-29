@@ -17,11 +17,20 @@ def sample_results():
                 "acceptable_hit_at_1": True,
                 "acceptable_hit_at_3": True,
                 "acceptable_hit_at_5": True,
+                "strict_mrr": 0.5,
+                "acceptable_mrr": 1.0,
+                "candidate_strict_recall_at_20": True,
+                "candidate_acceptable_recall_at_20": True,
+                "insufficient_ratio": 0.25,
             },
-            "tool_metrics": {"exact_match": True},
+            "tool_metrics": {"exact_match": True, "missing_tools": [], "extra_tools": []},
             "rule_metrics": {
                 "refusal_matched": True,
                 "security_violations": [],
+                "key_point_coverage": 0.5,
+                "matched_forbidden_claims": [],
+                "valid_citations": ["https://help.example/a"],
+                "invalid_citations": [],
             },
             "quality_judge": {
                 "judge_error": None,
@@ -66,6 +75,11 @@ def test_payload_keeps_errors_and_separates_metric_dimensions():
     assert metrics["attempts"]["execution_error_count"] == 1
     assert metrics["retrieval"]["strict_recall_at_1"] == 0.0
     assert metrics["retrieval"]["acceptable_recall_at_1"] == 1.0
+    assert metrics["retrieval"]["strict_mrr"] == 0.5
+    assert metrics["retrieval"]["candidate_strict_recall_at_20"] == 1.0
+    assert metrics["retrieval"]["insufficient_ratio_mean"] == 0.25
+    assert metrics["routing"]["missing_tool_rate"] == 0.0
+    assert metrics["rules"]["key_point_coverage_mean"] == 0.5
     assert metrics["quality"]["valid_judge_count"] == 1
     assert metrics["quality"]["total_attempt_count"] == 2
     assert metrics["faithfulness"]["claim_statuses"] == {

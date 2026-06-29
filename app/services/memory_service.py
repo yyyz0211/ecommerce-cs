@@ -332,18 +332,21 @@ def _extract_fact(messages: list[Message]) -> str:
         if message.role != "user":
             continue
         content = message.content or ""
-        address_match = re.search(r"(?:默认地址|收货地址)(?:是|在|：|:)\s*([^。！？\\n]+)", content)
+        address_match = re.search(r"(?:默认地址|收货地址)(?:是|在|：|:)\s*([^\n。！？]+)", content)
         if address_match:
             return f"用户的默认地址是{address_match.group(1).strip()}。"
     return ""
 
 
 def schedule_background_task(coro, *, name: str) -> asyncio.Task:
-    started = asyncio.get_running_loop().time()
+    loop = asyncio.get_running_loop()
+    started = loop.time()
     task = asyncio.create_task(coro, name=name)
 
     def _log_result(done: asyncio.Task) -> None:
-        elapsed = asyncio.get_running_loop().time() - started
+        # 使用启动时保存的 loop 引用，而非回调执行时的 running loop，
+        # 避免任务在不同线程/loop 中完成时 get_running_loop() 报错。
+        elapsed = loop.time() - started
         try:
             done.result()
         except asyncio.CancelledError:

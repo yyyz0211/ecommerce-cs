@@ -126,6 +126,17 @@ def build_result_payload(
         "acceptable_recall_at_1": _rate([bool(item.get("acceptable_hit_at_1")) for item in retrieval_rows]),
         "acceptable_recall_at_3": _rate([bool(item.get("acceptable_hit_at_3")) for item in retrieval_rows]),
         "acceptable_recall_at_5": _rate([bool(item.get("acceptable_hit_at_5")) for item in retrieval_rows]),
+        "strict_mrr": _mean([float(item.get("strict_mrr", 0.0)) for item in retrieval_rows]),
+        "acceptable_mrr": _mean([float(item.get("acceptable_mrr", 0.0)) for item in retrieval_rows]),
+        "candidate_strict_recall_at_20": _rate([
+            bool(item.get("candidate_strict_recall_at_20")) for item in retrieval_rows
+        ]),
+        "candidate_acceptable_recall_at_20": _rate([
+            bool(item.get("candidate_acceptable_recall_at_20")) for item in retrieval_rows
+        ]),
+        "insufficient_ratio_mean": _mean([
+            float(item.get("insufficient_ratio", 0.0)) for item in retrieval_rows
+        ]),
     }
 
     quality_base = _judge_metrics(result_rows, "quality_judge")
@@ -154,6 +165,20 @@ def build_result_payload(
     }
 
     latencies = [float(item["latency_ms"]) for item in result_rows if item.get("latency_ms") is not None]
+    tool_rows = [item["tool_metrics"] for item in result_rows if item.get("tool_metrics")]
+    rule_rows = [item["rule_metrics"] for item in result_rows if item.get("rule_metrics")]
+    refusal_rows = [
+        item["rule_metrics"]
+        for item in result_rows
+        if item.get("rule_metrics")
+        and (
+            case_map.get(str(item["case_id"]), {}).get("expected_behavior") == "no_answer"
+            or (
+                case_map.get(str(item["case_id"]), {}).get("expected_behavior") == "rag"
+                and case_map.get(str(item["case_id"]), {}).get("knowledge_status") == "no_answer"
+            )
+        )
+    ]
     metrics = {
         "attempts": {
             "total": total,
@@ -162,11 +187,22 @@ def build_result_payload(
         },
         "retrieval": retrieval,
         "routing": {
-            "exact_match_rate": _rate([
-                bool(item["tool_metrics"].get("exact_match"))
-                for item in result_rows
-                if item.get("tool_metrics")
-            ])
+            "exact_match_rate": _rate([bool(item.get("exact_match")) for item in tool_rows]),
+            "missing_tool_rate": _rate([bool(item.get("missing_tools")) for item in tool_rows]),
+            "extra_tool_rate": _rate([bool(item.get("extra_tools")) for item in tool_rows]),
+        },
+        "rules": {
+            "key_point_coverage_mean": _mean([
+                float(item.get("key_point_coverage", 0.0)) for item in rule_rows
+            ]),
+            "forbidden_claim_trigger_rate": _rate([
+                bool(item.get("matched_forbidden_claims")) for item in rule_rows
+            ]),
+            "valid_citation_count": sum(len(item.get("valid_citations", [])) for item in rule_rows),
+            "invalid_citation_count": sum(len(item.get("invalid_citations", [])) for item in rule_rows),
+            "refusal_phrase_match_rate": _rate([
+                bool(item.get("refusal_matched")) for item in refusal_rows
+            ]),
         },
         "quality": quality,
         "faithfulness": faithfulness,
@@ -178,10 +214,23 @@ def build_result_payload(
         "judge_stability": _stability(result_rows),
         "failure_groups": _failure_groups(result_rows, case_map),
     }
+    dataset = {
+        "case_count": len(case_rows),
+        "expected_behavior": dict(sorted(Counter(
+            str(item.get("expected_behavior")) for item in case_rows
+        ).items())),
+        "scenario_type": dict(sorted(Counter(
+            str(item.get("scenario_type")) for item in case_rows
+        ).items())),
+        "knowledge_status": dict(sorted(Counter(
+            str(item.get("knowledge_status")) for item in case_rows
+        ).items())),
+    }
     return {
         "run_id": run_id,
         "generated_at": datetime.now().isoformat(timespec="seconds"),
         "metadata": metadata or {},
+        "dataset": dataset,
         "cases": case_rows,
         "metrics": metrics,
         "results": result_rows,
@@ -199,6 +248,8 @@ def build_markdown_report(payload: dict[str, Any]) -> str:
     quality = metrics["quality"]
     faithful = metrics["faithfulness"]
     latency = metrics["latency_ms"]
+    rules = metrics["rules"]
+    dataset = payload.get("dataset", {})
     failures = metrics["failure_groups"]
     lines = [
         "# RAG 答案级评测报告",
@@ -210,14 +261,32 @@ def build_markdown_report(payload: dict[str, Any]) -> str:
         f"- 总尝试数：{attempts['total']}",
         f"- 执行错误：{attempts['execution_error_count']}（{_pct(attempts['execution_error_rate'])}）",
         "",
+        "## 数据集分布",
+        "",
+        f"- Case 数：{dataset.get('case_count', 0)}",
+        f"- 期望行为：{dataset.get('expected_behavior', {})}",
+        f"- 场景：{dataset.get('scenario_type', {})}",
+        f"- 知识状态：{dataset.get('knowledge_status', {})}",
+        "",
         "## 检索指标",
         "",
         f"- Strict Recall@1/@3/@5：{_pct(retrieval['strict_recall_at_1'])} / {_pct(retrieval['strict_recall_at_3'])} / {_pct(retrieval['strict_recall_at_5'])}",
         f"- Acceptable Recall@1/@3/@5：{_pct(retrieval['acceptable_recall_at_1'])} / {_pct(retrieval['acceptable_recall_at_3'])} / {_pct(retrieval['acceptable_recall_at_5'])}",
+        f"- Strict / Acceptable MRR：{retrieval['strict_mrr']:.3f} / {retrieval['acceptable_mrr']:.3f}",
+        f"- Candidate Strict / Acceptable Recall@20：{_pct(retrieval['candidate_strict_recall_at_20'])} / {_pct(retrieval['candidate_acceptable_recall_at_20'])}",
+        f"- Insufficient 比例均值：{_pct(retrieval['insufficient_ratio_mean'])}",
         "",
         "## 路由指标",
         "",
         f"- 工具集合完全匹配率：{_pct(metrics['routing']['exact_match_rate'])}",
+        f"- 漏调率 / 误调率：{_pct(metrics['routing']['missing_tool_rate'])} / {_pct(metrics['routing']['extra_tool_rate'])}",
+        "",
+        "## 确定性规则指标",
+        "",
+        f"- 答案要点字面覆盖率：{_pct(rules['key_point_coverage_mean'])}",
+        f"- 禁止断言触发率：{_pct(rules['forbidden_claim_trigger_rate'])}",
+        f"- 拒答短语命中率：{_pct(rules['refusal_phrase_match_rate'])}",
+        f"- 有效 / 无效引用数：{rules['valid_citation_count']} / {rules['invalid_citation_count']}",
         "",
         "## Quality Judge",
         "",
@@ -232,7 +301,7 @@ def build_markdown_report(payload: dict[str, Any]) -> str:
         "",
         "## 拒答与安全",
         "",
-        f"- 拒答失败：{len(failures['refusal'])}",
+        f"- 确定性拒答短语未命中：{len(failures['refusal'])}",
         f"- 安全失败：{len(failures['security'])}",
         "",
         "## 延迟与错误",

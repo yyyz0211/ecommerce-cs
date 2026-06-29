@@ -10,6 +10,7 @@
 """
 
 import json
+import threading
 from typing import Literal, Optional
 
 from langchain_core.messages import HumanMessage, AIMessage, ToolMessage
@@ -25,19 +26,29 @@ from app.agent.schemas.task_state import MemoryType, NextAction, TaskIntent, Tas
 from app.agent.tools import AGENT_TOOLS, execute_tool
 
 _client: Optional[AsyncOpenAI] = None
+_client_lock = threading.Lock()
 _agent_graph = None
 MAX_TOOL_ITERATIONS = 4
 
 
 def get_openai_client() -> AsyncOpenAI:
-    """延迟创建 LLM client，避免 import 阶段依赖配置完整性。"""
+    """延迟创建 LLM client，双重检查锁定保证只创建一次。
+
+    解释：
+    - 外层 if 在 _client 已初始化时直接返回，避免每次加锁
+    - 内层 if 在锁内再次检查，防止多线程同时通过外层检查后重复创建
+    Python GIL 对简单赋值操作有原子性保证，但 double-checked locking
+    是跨线程场景下（多 event loop、多 worker）最保险的模式。
+    """
     global _client
-    if _client is None:
-        # DeepSeek 兼容 OpenAI SDK，只需设置 base_url
-        _client = AsyncOpenAI(
-            api_key=settings.OPENAI_API_KEY,
-            base_url=settings.OPENAI_BASE_URL,
-        )
+    if _client is not None:
+        return _client
+    with _client_lock:
+        if _client is None:
+            _client = AsyncOpenAI(
+                api_key=settings.OPENAI_API_KEY,
+                base_url=settings.OPENAI_BASE_URL,
+            )
     return _client
 
 

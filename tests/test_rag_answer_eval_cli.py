@@ -45,6 +45,8 @@ def test_cli_supports_execution_and_resume_options():
             "--reset-eval-db",
             "--judge-model",
             "judge-x",
+            "--concurrency",
+            "3",
         ]
     )
 
@@ -54,6 +56,7 @@ def test_cli_supports_execution_and_resume_options():
     assert args.retry_errors is True
     assert args.reset_eval_db is True
     assert args.judge_model == "judge-x"
+    assert args.concurrency == 3
 
 
 def test_run_paths_use_resume_id_and_unique_directory(tmp_path):

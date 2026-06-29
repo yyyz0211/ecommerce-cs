@@ -32,5 +32,10 @@ env/
 data/chroma/
 data/jd_faq_bm25.pkl
 
+# 答案级评测原始轨迹较大；只提交经过审核的 Markdown 基线报告
+data/rag_eval/answer_runs/*/checkpoint.jsonl
+data/rag_eval/answer_runs/*/results.json
+data/rag_eval/answer_runs/smoke-*/
+
 # Alembic 迁移（后续配置后解除注释）
 # alembic/versions/
