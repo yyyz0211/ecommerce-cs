@@ -23,6 +23,7 @@ Thumbs.db
 # 虚拟环境
 venv/
 .venv/
+.venv-langchain/
 env/
 
 # 编辑器历史
