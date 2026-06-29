@@ -1,25 +1,27 @@
 # LangChain Agent 全量迁移设计
 
 **日期：** 2026-06-29  
-**状态：** 待确认  
-**适用系统：** 电商客服 Agent、业务工具、FAQ RAG、答案级评测  
-**目标分支：** `langchain`
+**状态：** 待再次确认  
+**适用系统：** 电商客服 Agent、业务工具、FAQ RAG、会话记忆、答案级评测  
+**目标分支：** `langchain`  
+**用户选择：** 方案 C，激进重构
 
 ## 1. 背景
 
-当前 Agent 已经使用 LangGraph 自定义 ReAct 循环，但模型调用仍然是裸 `AsyncOpenAI`：
+当前 Agent 已经使用 LangGraph 自定义 ReAct 循环，但核心 Agent harness 仍然是项目自研：
 
-- `app/agent/core/graph.py` 手写 `call_llm_node`、OpenAI message 转换、tool schema 转换和 tool loop。
+- `app/agent/core/graph.py` 手写 `call_llm_node`、OpenAI message 转换、tool schema 转换、tool loop 和工具轮数上限。
 - `app/agent/tools/ecommerce.py` 使用 `langchain_core.tools.tool` 声明工具，但工具实际执行由自定义 `execute_tool()` 分发。
 - `app/agent/core/runtime.py` 对 service 层暴露稳定 `AgentResult`。
 - `app/services/chat_service.py` 负责会话落库、最近消息加载、Agent 调用、回复保存和后台 memory 更新。
+- `app/services/memory_service.py` 负责会话摘要、task_state、偏好、事实和 cursor。
 - `app/rag/service.py` 和 `app/rag/pipeline.py` 作为 FAQ 知识库工具被 Agent 调用。
 
-这套架构可控，但“Agent harness”基本是自研的。全量迁移的目标是把主 Agent loop、工具调用、运行时上下文和中间件能力迁移到 LangChain 1.x 的标准 Agent harness，同时保留现有业务 service、RAG pipeline、memory_service 和评测系统。
+用户明确选择激进重构方案 C。本设计因此不再把 LangChain 只作为 Agent loop 替换层，而是把 Agent 主循环、短期记忆、长期记忆、工具上下文和 memory 管理一起迁移到 LangChain/LangGraph 1.x 体系。
 
 ## 2. 版本基线
 
-本迁移以新建的 Python 3.11 环境为基线：
+迁移环境使用 Python 3.11：
 
 ```text
 Python 3.11.15
@@ -32,198 +34,287 @@ openai==2.44.0
 
 依赖文件：
 
-- `requirements.txt`：保留现有生产依赖。
+- `requirements.txt`：现有主依赖。
 - `requirements-langchain.txt`：迁移环境专用依赖锁定文件。
 
-不在 Python 3.9 环境中做全量迁移。原因是 LangChain 1.x 和 `langchain-openai` 1.x 已要求 Python `>=3.10`，继续停留在 Python 3.9 只能选择旧版 Agent API，后续维护成本更高。
+不在 Python 3.9 环境中做本迁移。LangChain 1.x 和 `langchain-openai` 1.x 已要求 Python `>=3.10`；继续停留在 Python 3.9 只能使用旧 Agent API，和“全量迁移到 LangChain Agent”目标冲突。
 
-参考依据：
+官方设计依据：
 
-- LangChain Agent 由 model、tools、system prompt 和 middleware 组成，`create_agent` 是当前高层 Agent harness。
-- LangChain tools 可通过 `ToolRuntime` 读取 `runtime.context`、`runtime.state`、store、stream writer 和执行信息。
-- `ChatOpenAI` 属于 `langchain-openai`，支持 `.bind_tools()` 和 OpenAI tool calling；它面向官方 OpenAI API 规范，使用第三方兼容端点时不能依赖非标准响应字段。
+- `create_agent` 支持 `model`、`tools`、`system_prompt`、`middleware`、`state_schema`、`context_schema`、`checkpointer` 和 `store`。
+- 短期记忆通过 `checkpointer` 持久化 agent state，并用 `thread_id` 隔离会话。
+- 长期记忆通过 LangGraph `store` 保存跨会话 JSON 文档，按 namespace/key 组织。
+- 工具通过 `ToolRuntime` 访问 `runtime.context`、`runtime.state`、`runtime.store` 和执行信息。
 
-官方文档：
+参考：
 
 - https://docs.langchain.com/oss/python/langchain/agents
 - https://docs.langchain.com/oss/python/langchain/tools
+- https://docs.langchain.com/oss/python/langchain/short-term-memory
+- https://docs.langchain.com/oss/python/langchain/long-term-memory
 - https://docs.langchain.com/oss/python/integrations/chat/openai
 
 ## 3. 迁移目标
 
 ### 3.1 必须达到
 
-1. 主 Agent 使用 `langchain.agents.create_agent` 构建。
-2. 主模型使用 `langchain_openai.ChatOpenAI`，配置继续来自 `app.config.settings`。
-3. 业务工具改造成 LangChain 1.x tool，工具通过 `ToolRuntime` 获取 `db`、`user_id` 和 `conversation_id`。
-4. service 层接口保持稳定：`run_agent(...) -> AgentResult` 不破坏 `chat_service`、评测 runner 和现有 API。
-5. 保留现有 `ToolResult`、`ToolCallRecord`、`TaskState` 数据契约，避免评测和业务层重写。
-6. 保留现有 RAG pipeline，不把 RAG 检索逻辑迁入 LangChain retriever。
-7. 迁移后完整测试通过，并用 baseline-v2 指标对比：
-   - 工具集合完全匹配率不能明显下降。
-   - answer quality 和 faithfulness 不能明显下降。
-   - 执行错误率保持 0 或有明确可解释原因。
+1. 主 Agent 使用 `langchain.agents.create_agent`。
+2. 主模型使用 `langchain_openai.ChatOpenAI`。
+3. 业务工具使用 LangChain 1.x tools，并通过 `ToolRuntime[AgentContext, AgentState]` 获取运行时上下文、短期状态和长期 store。
+4. 短期会话记忆迁入 LangGraph checkpointer，使用稳定 `thread_id = conversation_id`。
+5. 长期用户记忆迁入 LangGraph store，按 user/conversation/application namespace 管理。
+6. 现有 `conversation_memories` 不再作为 Agent 主记忆来源；迁移期只作为 legacy 回滚和数据迁移来源。
+7. `messages` 表保留为前端历史、审计转录和评测可读记录，但不再是 Agent 短期记忆的唯一来源。
+8. `run_agent(...) -> AgentResult` 对 service/evaluation 层保持稳定。
+9. 保留现有 RAG pipeline，不把 RAG 检索算法改写为 LangChain Retriever。
+10. 在线 baseline 评测同口径对比，路由和忠实度不能下降。
 
 ### 3.2 不做
 
-1. 不把订单、物流、售后 service 重写为 LangChain chain。
-2. 不把 Chroma/RAG pipeline 改成 LangChain Retriever。
-3. 不引入 Deep Agents、subagent、filesystem middleware 或长期 memory store。
-4. 不在第一版启用 LangGraph checkpointer 持久化会话历史；现有 MySQL conversation/message 仍是唯一会话持久化来源。
-5. 不改变前端 API 响应结构。
+1. 不把订单、物流、售后业务 service 重写成 chain。
+2. 不把 FAQ 知识库索引、embedding、rerank、RAG pipeline 迁入 LangChain retriever。
+3. 不引入 Deep Agents、多 agent 或外部 MCP。
+4. 不把写操作工具交给自动重试。
+5. 不把用户可见 chat history 从 `messages` 表删除。
 
-## 4. 可选方案
+## 4. 方案选择
 
 ### 方案 A：保守 LangChain 化
 
-保留现有 LangGraph 自定义图，只把 `AsyncOpenAI` 替换成 `ChatOpenAI.bind_tools()`。
+只把裸 `AsyncOpenAI` 替换成 `ChatOpenAI.bind_tools()`。
 
-优点：
+结论：不采用。它不满足用户选择的全量迁移目标。
 
-- 改动小。
-- 风险低。
-- 现有工具执行和 task_state 基本不变。
+### 方案 B：LangChain Agent harness + 现有 memory
 
-缺点：
+用 `create_agent` 替换自研 loop，但保留现有 `memory_service` 作为主记忆系统。
 
-- 不符合“全量 LangChain Agent 迁移”的目标。
-- 仍然保留大量自研 Agent loop。
-- 中间件、ToolRuntime、标准 Agent harness 用不上。
+结论：不采用。它迁移 Agent harness，但没有迁移 memory/checkpointer/store。
 
-### 方案 B：推荐方案，LangChain Agent harness + 现有业务边界
+### 方案 C：LangChain Agent + checkpointer + store + memory 全量迁移
 
-使用 `langchain.agents.create_agent` 作为主 Agent loop。工具迁移到 LangChain 1.x tools，通过 `ToolRuntime[AgentContext]` 获取运行时上下文；runtime 层继续把 LangChain 输出转换成现有 `AgentResult`。
+使用 `create_agent` 作为主 Agent。短期会话状态由 checkpointer 管理，长期记忆由 store 管理，工具通过 `ToolRuntime` 读写 state/store。现有 MySQL 表保留 UI/审计职责，legacy memory 逐步迁移。
 
-优点：
-
-- 符合全量迁移目标。
-- 业务 service、RAG pipeline、评测系统可以保留。
-- 能使用 `ToolCallLimitMiddleware`、`ModelRetryMiddleware`、`ToolRetryMiddleware` 等标准中间件。
-- `db` 和 `user_id` 不进入模型可见参数，降低工具 schema 污染。
-
-缺点：
-
-- 需要重写 tool 声明和 runtime 解析逻辑。
-- 需要重新校验 tool call trace 格式。
-- 需要处理 LangChain 1.x 和现有 `langchain_core` 0.3.x API 差异。
-
-### 方案 C：激进重构，LangChain + checkpointer + store + memory
-
-把会话历史、短期记忆、长期记忆和工具状态都迁入 LangChain/LangGraph persistence。
-
-优点：
-
-- 更贴近 LangChain 原生能力。
-- 后续可扩展流式输出、human-in-the-loop、长期 memory store。
-
-缺点：
-
-- 与当前 MySQL conversation/message/memory 模型重复。
-- 迁移范围过大。
-- 容易引入双写、状态不一致和评测不可复现问题。
-
-### 推荐
-
-采用方案 B。它是真正的全量 Agent 迁移，但不把业务系统和 RAG 系统一起重写。Agent harness 迁到 LangChain，业务边界保持稳定。
+结论：采用。
 
 ## 5. 目标架构
 
-迁移后的运行链路：
-
 ```mermaid
 flowchart TD
-  A["chat_service.process_agent_message"] --> B["加载最近消息 + 会话 memory"]
+  A["POST /api/chat/message"] --> B["chat_service 保存 user message 到 messages 表"]
   B --> C["runtime.run_agent"]
-  C --> D["构造 AgentContext(db, user_id, conversation_id, memory)"]
-  D --> E["LangChain create_agent"]
-  E --> F["ChatOpenAI"]
-  E --> G["LangChain tools"]
-  G --> H["业务 service / RAG service"]
-  E --> I["返回 messages"]
-  I --> J["解析 reply/tool_calls"]
-  J --> K["reduce_task_state"]
-  K --> L["AgentResult"]
-  L --> M["chat_service 保存回复和 memory"]
+  C --> D["AgentContext(db, user_id, conversation_id)"]
+  C --> E["config.thread_id = conversation_id"]
+  D --> F["LangChain create_agent"]
+  E --> F
+  F --> G["ChatOpenAI"]
+  F --> H["LangChain tools"]
+  F --> I["MySQL Checkpointer: short-term state"]
+  F --> J["MySQL Store: long-term memory"]
+  H --> K["订单/物流/售后 service"]
+  H --> L["FAQ RAG service"]
+  H --> J
+  F --> M["Agent output messages"]
+  M --> N["runtime 解析 AgentResult + TaskState"]
+  N --> O["chat_service 保存 agent reply 到 messages 表"]
 ```
 
-核心变化：
+职责边界：
 
-- `app/agent/core/graph.py` 不再承担手写 ReAct loop。
-- `app/agent/core/runtime.py` 仍是 service 层入口，但内部调用 LangChain Agent。
-- `app/agent/tools/ecommerce.py` 拆分为“工具声明”和“业务执行适配”两层。
-- `db/user_id/conversation_id` 通过 `AgentContext` 进入 `ToolRuntime.context`，不暴露给模型。
+- LangChain checkpoint：Agent 执行状态和短期消息上下文的主来源。
+- LangChain store：跨会话用户偏好、事实、长期摘要和可复用记忆的主来源。
+- `messages` 表：用户可见转录、前端历史、审计、评测记录。
+- `conversation_memories` 表：迁移期 legacy 数据源；迁移完成后不再写入。
 
-## 6. 组件设计
+## 6. 数据模型设计
 
-### 6.1 `AgentContext`
+当前安装的 `langgraph` 只包含 `InMemorySaver` 和 `InMemoryStore`；没有内置 MySQL saver/store。官方生产示例主要提供 Postgres 扩展包，但项目当前数据库是 MySQL。因此本迁移设计自定义 SQLAlchemy/MySQL-backed checkpointer 和 store。
 
-新增运行时上下文模型，建议放在 `app/agent/schemas/context.py`。
+### 6.1 新增表：`agent_checkpoints`
+
+用途：保存 LangGraph checkpoint 主记录。
+
+字段建议：
+
+- `thread_id: str`，会话 ID 字符串。
+- `checkpoint_ns: str`，checkpoint namespace，默认空字符串。
+- `checkpoint_id: str`，checkpoint ID。
+- `parent_checkpoint_id: str | null`。
+- `checkpoint: JSON 或 LONGTEXT`，序列化后的 checkpoint。
+- `metadata: JSON 或 LONGTEXT`。
+- `created_at`
+- `updated_at`
+
+唯一约束：
+
+- `(thread_id, checkpoint_ns, checkpoint_id)`
+
+索引：
+
+- `(thread_id, checkpoint_ns, created_at)`
+- `(thread_id, checkpoint_ns, checkpoint_id)`
+
+### 6.2 新增表：`agent_checkpoint_writes`
+
+用途：保存 LangGraph pending writes，用于恢复中间工具步骤。
+
+字段建议：
+
+- `thread_id: str`
+- `checkpoint_ns: str`
+- `checkpoint_id: str`
+- `task_id: str`
+- `task_path: str`
+- `idx: int`
+- `channel: str`
+- `value: JSON 或 LONGTEXT`
+- `created_at`
+
+唯一约束：
+
+- `(thread_id, checkpoint_ns, checkpoint_id, task_id, idx)`
+
+### 6.3 新增表：`agent_store_items`
+
+用途：实现 LangGraph `BaseStore`，保存长期记忆。
+
+字段建议：
+
+- `namespace: str`，JSON array 字符串或规范化 path。
+- `key: str`
+- `value: JSON`
+- `metadata: JSON | null`
+- `created_at`
+- `updated_at`
+
+唯一约束：
+
+- `(namespace, key)`
+
+索引：
+
+- `namespace`
+- `updated_at`
+
+第一版只实现精确 namespace/key 读写和简单 filter search；不做向量索引。后续若需要语义长期记忆，再接入 embedding index。
+
+### 6.4 旧表职责调整
+
+- `conversations`：仍是会话生命周期主表。
+- `messages`：仍保存 user/agent 可见消息；不保存 tool message。
+- `conversation_memories`：迁移期只读，用于把旧 summary/preference/fact/task_state 导入 LangGraph store/checkpoint；迁移完成后停止写入。
+
+## 7. Agent State 与 Context
+
+### 7.1 `AgentContext`
+
+新增 `app/agent/schemas/context.py`。
 
 字段：
 
 - `db: AsyncSession`
 - `user_id: int`
 - `conversation_id: int`
-- `memory: dict[str, str]`
 
-设计原则：
+原则：
 
-- `AgentContext` 是每次 invoke 的运行时上下文，不进入 message history。
-- 不启用 checkpointer 时，它不会被持久化。
-- 工具只能通过 `runtime.context` 读取它，模型看不到这些字段。
-- `db` 不进入 LangChain state，避免序列化和 checkpoint 风险。
+- `AgentContext` 每次 invoke 传入，不持久化。
+- `db` 只放在 context，不进入 checkpoint/store/message。
+- 工具通过 `runtime.context` 读取，不暴露给模型 tool schema。
 
-### 6.2 LangChain Agent Factory
+### 7.2 `EcommerceAgentState`
 
-新增 `app/agent/core/langchain_agent.py`。
+新增 `app/agent/schemas/langchain_state.py`。
 
-职责：
+基于 LangChain `AgentState` 扩展：
 
-1. 创建 `ChatOpenAI`：
-   - `model=settings.LLM_MODEL`
-   - `api_key=settings.OPENAI_API_KEY`
-   - `base_url=settings.OPENAI_BASE_URL`
-2. 创建 LangChain agent：
-   - `create_agent(model=model, tools=AGENT_TOOLS, system_prompt=..., context_schema=AgentContext, middleware=[...])`
-3. 缓存 agent 实例。
+- `user_id: int | None`
+- `conversation_id: int | None`
+- `task_state: dict | None`
+- `memory_summary: str | None`
+- `active_order_id: int | None`
+- `last_tool_results: list[dict]`
 
-中间件第一版只启用稳定、必要的控制：
+说明：
 
-- `ModelRetryMiddleware(max_retries=2)`：模型瞬时错误重试。
-- `ToolRetryMiddleware(max_retries=0 或 1)`：默认不盲目重试有副作用工具；只对只读工具可配置重试。
-- `ToolCallLimitMiddleware(run_limit=4, exit_behavior="continue")`：替代当前 `MAX_TOOL_ITERATIONS=4`。
-- `ModelCallLimitMiddleware(run_limit=5, exit_behavior="end")`：防止循环过长。
+- `messages` 仍由 LangChain 默认 state 管理。
+- `task_state` 用于短期会话连续性，持久化在 checkpoint。
+- `memory_summary` 用于长会话压缩，不再依赖 `conversation_memories.summary`。
+- 不把 `db` 放入 state。
 
-不启用 PII、human-in-the-loop、store、checkpointer。它们不是本次迁移目标。
+## 8. Memory 设计
 
-### 6.3 System Prompt 和 Memory 注入
+### 8.1 短期记忆
 
-当前 `_format_memory_for_prompt()` 继续保留，但位置从 `graph.py` 移到更明确的 prompt 构造模块，例如 `app/agent/prompts.py` 或 `app/agent/core/prompting.py`。
+短期记忆指单个 conversation/thread 内的上下文。
 
-第一版采用静态 `system_prompt` 字符串，每次调用前拼接：
+来源：
 
-```text
-{SYSTEM_PROMPT}
+- LangChain Agent state。
+- MySQL checkpointer。
+- `thread_id = str(conversation_id)`。
 
-[会话记忆]
-...
+包含：
 
-当前用户 ID：{user_id}。
-```
+- 最近 messages。
+- 工具调用和工具结果。
+- 当前 task_state。
+- active_order_id。
+- 当前会话摘要。
 
-原因：
+处理长上下文：
 
-- 现有 memory_service 已经负责摘要和任务状态持久化。
-- service 层每次只传最近 10 条消息，memory 仍由 DB 加载。
-- 不需要先引入 LangChain memory/checkpointer。
+- 使用 `SummarizationMiddleware`。
+- 触发条件建议第一版使用 `trigger=("messages", 30)` 或 tokens 阈值。
+- 保留最近 20 条消息。
+- 摘要写入 checkpoint state 的 `memory_summary`。
 
-后续如果需要更原生的动态 prompt，再迁移到 LangChain middleware。
+### 8.2 长期记忆
 
-### 6.4 工具迁移
+长期记忆指跨 conversation 复用的用户偏好、事实和稳定业务上下文。
 
-当前工具是“声明函数 + execute_tool 分发”。迁移后改成真正可执行的 LangChain tools。
+使用 LangGraph store。
 
-保留工具名称：
+namespace 设计：
+
+- `("users", "{user_id}", "preferences")`
+- `("users", "{user_id}", "facts")`
+- `("users", "{user_id}", "summaries")`
+- `("conversations", "{conversation_id}", "facts")`
+- `("agent", "procedural")`
+
+key 设计：
+
+- `reply_style`
+- `default_address`
+- `recent_intent`
+- `last_known_task_state`
+- 其他稳定事实使用可读 key。
+
+写入策略：
+
+- 用户明确表达偏好或事实时写入 store。
+- 工具确认出的事实可以写入 conversation namespace，谨慎写入 user namespace。
+- 模型推测不得写入长期记忆。
+- 删除或覆盖必须保留 updated_at。
+
+### 8.3 legacy memory 迁移
+
+迁移脚本读取 `conversation_memories`：
+
+- `summary` -> store `("conversations", conversation_id, "summaries")`
+- `preference` -> store `("users", user_id, "preferences")`
+- `fact` -> store `("users", user_id, "facts")` 或 conversation facts，按内容类型判断。
+- `task_state` -> checkpoint state 初始字段或 store `last_known_task_state`。
+
+迁移后：
+
+- `memory_service.save_memory_background()` 停止作为主链路后台写入。
+- 保留 legacy 查询/迁移函数一段时间，便于回滚。
+
+## 9. 工具设计
+
+保留工具名：
 
 - `query_orders`
 - `query_order_detail`
@@ -231,222 +322,119 @@ flowchart TD
 - `submit_after_sale`
 - `search_faq_knowledge`
 
-每个工具签名只暴露模型应该填写的业务参数。例如：
+工具签名使用 LangChain 1.x：
 
 ```python
 @tool
-async def query_order_detail(order_id: str, runtime: ToolRuntime[AgentContext]) -> dict:
+async def query_order_detail(
+    order_id: str,
+    runtime: ToolRuntime[AgentContext, EcommerceAgentState],
+) -> dict:
     ...
 ```
 
-`runtime` 是保留参数名，LangChain 会注入并从工具 schema 中隐藏。工具内部调用现有 service：
+工具内部：
 
-- `runtime.context.db`
-- `runtime.context.user_id`
-- `runtime.context.conversation_id`
+- 业务数据从 `runtime.context.db` 和 `runtime.context.user_id` 读取。
+- 短期状态从 `runtime.state` 读取。
+- 长期记忆通过 `runtime.store` 读取/写入。
+- 工具返回结构化 dict，等价于现有 `ToolResult.model_dump()`。
 
-工具返回值采用结构化 dict，内容等价于当前 `ToolResult.model_dump()`：
+工具返回策略：
 
-```json
-{
-  "ok": true,
-  "tool": "query_order_detail",
-  "message": "...",
-  "data": {...},
-  "task_patch": {...}
-}
+- 查询类工具返回 object，供模型读取字段。
+- 写操作工具返回 object，并更新 state 中的 task_state/last_tool_results。
+- 必要时使用 `Command(update=...)` 同步写入 state 和 ToolMessage。
+
+写操作约束：
+
+- `submit_after_sale` 不自动重试。
+- 若后续需要重试，必须先在 service 层增加幂等键。
+
+## 10. Runtime 设计
+
+`run_agent()` 对外接口保持：
+
+```python
+async def run_agent(*, db, user, conversation_id, messages) -> AgentResult
 ```
 
-这样模型仍能读取 `message/data`，runtime 也能从 ToolMessage 中恢复 `ToolResult`。
+内部变化：
 
-### 6.5 工具错误处理
+1. 不再把最近 10 条 DB messages 作为完整 Agent 上下文。
+2. 对新会话或无 checkpoint 会话，使用 DB messages 初始化 Agent 输入。
+3. 对已有 checkpoint 会话，只传本轮新增 user message，历史由 checkpointer 恢复。
+4. 每次 invoke 传：
 
-保持现有错误语义：
+```python
+config = {"configurable": {"thread_id": str(conversation_id)}}
+context = AgentContext(db=db, user_id=user.id, conversation_id=conversation_id)
+```
 
-- 业务错误返回 `ok=false`，不抛出异常。
-- `AppError` 转成 `error_code=exc.code`。
-- 未知异常转成 `TOOL_EXECUTION_ERROR`。
-
-第一版不让 LangChain middleware 把业务输入错误自动重试。原因：
-
-- `submit_after_sale` 是写操作，重试可能产生重复申请。
-- 订单不存在、参数缺失这类错误应交给模型向用户解释，而不是自动换参数。
-
-可以对只读工具增加后续优化：
-
-- `query_orders`
-- `query_order_detail`
-- `query_logistics`
-- `search_faq_knowledge`
-
-这些工具可在明确幂等的前提下启用有限重试。
-
-### 6.6 Runtime 输出解析
-
-`run_agent()` 对外接口保持不变。
-
-迁移后 `run_agent()` 负责：
-
-1. 把 DB messages 转成 LangChain messages。
-2. 加载 memory，构造 system prompt。
-3. 构造 `AgentContext`。
-4. 调用 LangChain agent：
+5. 调用：
 
 ```python
 result = await agent.ainvoke(
-    {"messages": lc_messages},
-    context=agent_context,
+    {"messages": [HumanMessage(content=user_content)]},
+    config=config,
+    context=context,
 )
 ```
 
-5. 从 `result["messages"]` 提取：
-   - 最后一条 AIMessage 作为最终回复。
-   - AIMessage.tool_calls 作为工具调用记录。
-   - ToolMessage.content 作为工具结果。
-6. 调用 `reduce_task_state()` 生成 `TaskState`。
-7. 返回现有 `AgentResult`。
+6. 解析 `result["messages"]` 的最终 AIMessage、tool_calls 和 ToolMessage。
+7. 生成现有 `AgentResult`。
 
-`parse_tool_calls_from_messages()` 和 `parse_tool_results_from_messages()` 需要适配 LangChain 1.x 的 ToolMessage 内容格式，但最终数据结构不变。
+为了减少 chat_service 重复职责，实施时需要调整 `process_agent_message()`：
 
-### 6.7 TaskState
+- 当前先保存 user message，再从 DB 取最近 10 条传入 run_agent。
+- 迁移后仍保存 user message，但 run_agent 只需要当前 message 和 conversation_id。
+- 保留旧参数 `messages` 以兼容测试和评测 runner，内部只使用最后一条 user message。
 
-第一版继续使用当前规则状态机：
+## 11. System Prompt 与路由修正
 
-- `reduce_task_state()`
-- `ToolResult.task_patch`
-- `TaskStage`
-- `TaskIntent`
-- `TaskStatus`
+迁移时同时收紧 prompt，解决 baseline-v2 暴露的问题：
 
-不把 task_state 迁入 LangChain structured output。原因：
+1. 政策咨询优先 FAQ：
+   - 问规则、条件、流程、时效、费用，调用 `search_faq_knowledge`。
+   - 只有明确查询“我的订单/我的物流/我的售后状态”时才调用业务工具。
+2. 多意图按必要性组合工具：
+   - 个人状态 + 规则解释：业务工具 + FAQ。
+   - 纯规则问题中出现“订单”不等于必须查订单。
+3. out-of-scope 明确拒答：
+   - 非电商客服范围不调 RAG。
+4. RAG 答案必须基于 evidence：
+   - 资料不足时说明未查到明确规则。
+   - 不补充证据外流程、承诺或时效。
+   - 使用知识库回答时强制附来源链接。
 
-- 当前 task_state 是后端业务状态，不是给用户看的模型输出。
-- 由工具结果和规则生成更稳定。
-- 如果让模型直接生成 task_state，会引入额外不确定性。
+## 12. 评测与验收
 
-### 6.8 会话记忆
+### 12.1 单元测试
 
-第一版保留当前 memory_service：
+新增覆盖：
 
-- `get_conversation_memory()`
-- `save_task_state()`
-- `save_memory_background()`
-- LLM summary 压缩
-- preference/fact 规则抽取
+- MySQL checkpointer `aput/aget_tuple/alist/aput_writes/adelete_thread`。
+- MySQL store `aput/aget/asearch/adelete/alist_namespaces`。
+- `AgentContext` 不进入 tool schema。
+- 工具可读取 `runtime.context`、`runtime.state`、`runtime.store`。
+- `submit_after_sale` 不被自动重试。
+- `run_agent()` 对外 `AgentResult` 兼容。
+- 无 checkpoint 时能从当前 user message 启动。
+- 有 checkpoint 时能通过 `thread_id` 记住上一轮上下文。
+- legacy `conversation_memories` 可迁移到 store/checkpoint。
 
-不启用 LangChain checkpointer 的原因：
+### 12.2 集成测试
 
-- 当前 MySQL 已经保存 message history。
-- 当前 service 每次显式传最近 10 条消息，行为可控。
-- checkpointer 会引入第二套会话状态，需要额外设计一致性。
+覆盖场景：
 
-后续若要迁入 LangChain memory，必须单独设计：
+- 多轮订单查询：第一轮列订单，第二轮“查第一个物流”能使用短期状态。
+- 用户偏好跨会话：第一轮说“回答短一点”，新会话仍能读取长期偏好。
+- 默认地址事实：写入长期 store 后后续可读取。
+- FAQ 问题不误调订单工具。
+- out-of-scope 不调 RAG。
+- 售后提交缺少 reason 时不写操作。
 
-- MySQL checkpointer 或 LangGraph checkpoint saver。
-- 与现有 `Conversation` / `Message` 表的主从关系。
-- 旧会话迁移策略。
-
-## 7. 文件边界
-
-### 7.1 新增文件
-
-- `app/agent/schemas/context.py`  
-  定义 `AgentContext`。
-
-- `app/agent/core/langchain_agent.py`  
-  构建和缓存 LangChain agent，封装 model、tools、middleware。
-
-- `tests/test_langchain_agent_runtime.py`  
-  覆盖 runtime 和 LangChain agent 的无外部 LLM 行为，可用 fake model 或 monkeypatch agent。
-
-- `tests/test_langchain_agent_tools.py`  
-  覆盖 ToolRuntime context 注入、工具返回 `ToolResult` 兼容格式、写操作不自动重试。
-
-### 7.2 修改文件
-
-- `app/agent/core/runtime.py`  
-  从调用 `get_agent_graph().ainvoke()` 改为调用 LangChain agent。
-
-- `app/agent/core/graph.py`  
-  第一阶段保留为兼容/回滚入口，最终可删除或标记 deprecated。
-
-- `app/agent/tools/ecommerce.py`  
-  从声明型工具改成 LangChain 1.x 可执行工具；保留底层业务执行 helper。
-
-- `app/agent/schemas/results.py`  
-  适配 LangChain 1.x ToolMessage 解析。
-
-- `app/agent/prompts.py`  
-  收紧工具路由规则和 RAG 引用规则。
-
-- `requirements.txt` / `requirements-langchain.txt`  
-  最终如果决定 Python 3.11 成为主线，需把 LangChain 1.x 依赖合并进生产依赖。
-
-### 7.3 不修改
-
-- `app/services/order_service.py`
-- `app/services/after_sale_service.py`
-- `app/services/memory_service.py`
-- `app/rag/pipeline.py`
-- `app/rag/service.py`
-- `app/evaluation/*`
-
-这些文件只在测试发现兼容问题时做最小修补。
-
-## 8. Prompt 与路由修正
-
-迁移不能只换框架，还要处理 baseline-v2 暴露的路由问题。
-
-当前失败集中在：
-
-- FAQ 政策问题误调订单工具。
-- out-of-scope 问题误进 RAG。
-- RAG 答案引用不稳定。
-- 答案会补充证据中没有的细节。
-
-迁移时 prompt 应做同步收紧：
-
-1. 明确“政策咨询”和“个人数据查询”边界：
-   - 用户问规则、条件、流程、时效、费用时优先 `search_faq_knowledge`。
-   - 只有用户明确要查“我的订单/我的物流/我的售后状态”时才调业务工具。
-2. 多意图问题按必要性调用工具：
-   - 个人订单状态 + 规则解释：业务工具 + FAQ。
-   - 纯规则问题中提到“订单”不等于必须查订单。
-3. 知识库回答必须基于工具返回：
-   - 资料不足时说“我暂时没有查到明确规则”。
-   - 不补充证据外的承诺、流程或时效。
-4. 使用知识库回答时强制附来源链接。
-
-这部分属于迁移内的必要行为修正，因为全量 Agent 迁移会改变 tool calling 行为；不收紧 prompt 会导致评测对比难以解释。
-
-## 9. 测试与验收
-
-### 9.1 单元测试
-
-必须覆盖：
-
-- LangChain 版本和 import smoke test。
-- `AgentContext` 不暴露到工具 schema。
-- 每个工具在 ToolRuntime context 下能调用原 service helper。
-- `ToolResult` JSON 在 ToolMessage 中可 round-trip。
-- `run_agent()` 返回的 `AgentResult` 字段兼容现有 service。
-- 工具调用上限生效。
-- 写操作工具不会被自动重试。
-
-### 9.2 集成测试
-
-必须覆盖：
-
-- 查订单列表。
-- 查订单详情。
-- 查物流。
-- 提交售后缺少参数时不提交。
-- FAQ 查询返回 RAG evidence。
-- out-of-scope 问题不调业务工具。
-
-### 9.3 回归测试
-
-迁移完成后执行：
+### 12.3 回归测试
 
 ```bash
 .venv-langchain/bin/python -m pytest -q
@@ -457,9 +445,9 @@ result = await agent.ainvoke(
 - 全量测试通过。
 - 无新增未解释 warning。
 
-### 9.4 答案级评测
+### 12.4 在线答案级评测
 
-用 baseline-v2 同口径跑一次新 Agent：
+迁移完成后用 baseline-v2 同口径跑：
 
 ```bash
 EVAL_DATABASE_URL=mysql+aiomysql://root@localhost:3306/ecommerce_cs_eval \
@@ -473,100 +461,139 @@ EVAL_DATABASE_URL=mysql+aiomysql://root@localhost:3306/ecommerce_cs_eval \
 验收关注：
 
 - 执行错误率：0。
-- 工具集合完全匹配率：不低于 baseline-v2 的 84.0%，目标提升到 90% 以上。
+- 工具集合完全匹配率：不低于 baseline-v2 的 84.0%，目标 90%+。
 - 误调率：低于 baseline-v2 的 14.0%。
 - Quality Judge：不低于 baseline-v2。
-- Faithfulness Judge：不低于 baseline-v2，目标减少 unsupported claims。
-- P50/P95 延迟：记录变化；允许因 LangChain middleware 有小幅增加，但必须可解释。
+- Faithfulness Judge：不低于 baseline-v2。
+- latency P50/P95：记录并解释变化。
+- checkpointer/store 写入错误：0。
 
-## 10. 风险与应对
+## 13. 分阶段实施
 
-### 10.1 Python 版本风险
+方案 C 范围较大，必须分阶段交付。每一阶段都需要独立测试和提交。
 
-风险：项目原环境是 Python 3.9，LangChain 1.x 要求 Python 3.10+。
+### 阶段 1：依赖与数据模型
+
+- 固定 Python 3.11 和 LangChain 1.x 依赖。
+- 新增 checkpoint/store ORM 模型。
+- 新增数据库初始化或迁移脚本。
+- 实现 MySQL checkpointer 和 MySQL store 的最小 async 接口。
+
+### 阶段 2：LangChain Agent skeleton
+
+- 新增 `AgentContext` 和 `EcommerceAgentState`。
+- 新增 `langchain_agent.py`。
+- 使用 `InMemorySaver/InMemoryStore` 先跑通无数据库 smoke test。
+- 再切到 MySQL checkpointer/store。
+
+### 阶段 3：工具迁移
+
+- 把五个业务工具改成 LangChain 1.x 可执行 tools。
+- 工具返回继续兼容 `ToolResult`。
+- 工具通过 runtime context/state/store 工作。
+
+### 阶段 4：runtime 切换
+
+- `run_agent()` 调用 `create_agent` 编译出的 agent。
+- `chat_service` 调整为 checkpoint 驱动。
+- 保留 legacy runtime 开关。
+
+### 阶段 5：memory 迁移
+
+- 实现 `conversation_memories` 到 store/checkpoint 的迁移脚本。
+- 停止主链路后台写 `conversation_memories`。
+- 通过 store 工具/中间件写长期记忆。
+
+### 阶段 6：评测与调优
+
+- 跑全量测试。
+- 跑在线 answer eval。
+- 根据路由和 faithfulness 结果调整 prompt/tool descriptions。
+
+## 14. 风险与应对
+
+### 14.1 自定义 MySQL checkpointer 风险
+
+风险：LangGraph 官方生产示例主要是 Postgres；MySQL 需要自定义实现，接口细节容易出错。
 
 应对：
 
-- 迁移环境使用 `.venv-langchain`。
-- 文档和依赖明确 Python 3.11。
-- 最终合并前决定是否把项目主 Python 基线升级为 3.11。
+- 先用 `InMemorySaver` 跑通 Agent skeleton。
+- 再对照 `BaseCheckpointSaver` async 接口写 MySQL 实现。
+- 为 checkpoint/writes/list/delete 建单元测试。
+- 不把外部用户输入作为 checkpoint filter key。
 
-### 10.2 ToolRuntime 上下文风险
+### 14.2 双写状态不一致
 
-风险：`db` 是运行时对象，不适合序列化或 checkpoint。
-
-应对：
-
-- `db` 只放在 `AgentContext`。
-- 第一版不启用 checkpointer。
-- 不把 `db` 写入 state、message、ToolMessage 或 LangSmith metadata。
-
-### 10.3 第三方 OpenAI 兼容端点风险
-
-风险：`ChatOpenAI` 面向官方 OpenAI API 规范，第三方端点的非标准字段可能被丢弃。
+风险：`messages` 表、checkpoint、store 同时存在，可能产生不一致。
 
 应对：
 
-- 只依赖标准 chat completion、tool calling、message content。
-- 不依赖 provider-specific reasoning 字段。
-- 保留可回滚到裸 OpenAI SDK 的边界。
+- 明确主从职责：
+  - checkpoint 是 Agent 短期状态主来源。
+  - store 是长期记忆主来源。
+  - messages 是 UI/审计转录。
+- chat_service 只负责 user/agent 可见消息转录。
+- 工具消息只进入 checkpoint，不进入 `messages`。
 
-### 10.4 工具 trace 格式变化
+### 14.3 长期记忆污染
 
-风险：LangChain 1.x ToolMessage、AIMessage.tool_calls 格式与当前解析假设不完全一致。
-
-应对：
-
-- 为 `parse_tool_calls_from_messages()` 增加 LangChain 1.x fixture。
-- 保持 `ToolCallRecord` 对外契约不变。
-- 评测 runner 继续基于 `AgentResult.tool_calls`，不直接读取 LangChain 原始对象。
-
-### 10.5 写操作重试风险
-
-风险：`submit_after_sale` 如果被自动重试，可能重复提交。
+风险：模型把推测写入长期记忆，后续持续影响回答。
 
 应对：
 
-- 写操作不启用自动 retry。
-- 工具内部仍按当前逻辑返回业务错误。
-- 后续如需幂等，必须先在 service 层增加幂等键。
+- 只允许明确用户偏好、用户事实、工具确认事实写入。
+- 写入 store 的工具/中间件必须记录来源和时间。
+- 评测加入“错误长期记忆不应被采用”的 case。
 
-## 11. 回滚策略
+### 14.4 写操作重试
 
-迁移应保留旧 Agent 图一段时间：
+风险：`submit_after_sale` 被 middleware 重试导致重复提交。
 
-- 新 runtime 默认调用 LangChain Agent。
-- 保留旧 `get_agent_graph()` 和 `call_llm_node()`，但标记为 legacy。
-- 增加配置开关，例如 `AGENT_RUNTIME=langchain|legacy`。
+应对：
+
+- 写操作不配置自动 retry。
+- 工具内部返回业务错误，不抛异常触发 retry。
+- 后续若要 retry，先实现 service 幂等。
+
+### 14.5 第三方 OpenAI 兼容端点
+
+风险：`ChatOpenAI` 面向官方 OpenAI API 规范，第三方兼容端点可能不完整支持 tool calling。
+
+应对：
+
+- 只依赖标准 message content 和 tool_calls。
+- 不依赖 provider-specific 字段。
+- 保留 legacy runtime 开关。
+
+## 15. 回滚策略
+
+保留 legacy runtime：
+
+- `AGENT_RUNTIME=langchain|legacy`
+- 默认在迁移分支使用 `langchain`
+- 生产合并前可按环境变量回滚
 
 回滚条件：
 
-- 新 Agent 在线评测执行错误率明显高于旧版。
+- 在线评测执行错误率明显上升。
 - 工具路由指标明显下降。
-- 写操作出现重复提交风险。
-- 生产环境模型端点不兼容 `ChatOpenAI` tool calling。
+- checkpointer/store 出现不可恢复写入错误。
+- 售后写操作出现重复提交风险。
+- 模型端点不兼容 LangChain tool calling。
 
-## 12. 实施顺序建议
+## 16. 成功标准
 
-1. 先加测试，固定现有 `AgentResult` 和 tool trace 契约。
-2. 新增 `AgentContext` 和 LangChain tool 版本，但不切 runtime。
-3. 新增 `langchain_agent.py`，用 fake model 做 smoke test。
-4. 切换 `run_agent()` 到 LangChain Agent。
-5. 保留 legacy runtime 开关。
-6. 跑全量测试。
-7. 跑在线 answer eval，和 baseline-v2 对比。
-8. 根据评测结果收紧 prompt 和工具描述。
-9. 确认稳定后删除或归档 legacy graph。
+迁移完成后必须满足：
 
-## 13. 成功标准
-
-本迁移完成后，系统应满足：
-
-- Agent 主循环由 LangChain 1.x `create_agent` 承担。
-- 工具通过 LangChain 1.x `ToolRuntime` 获取运行时上下文。
-- service 层和 API 层不需要感知 Agent 框架变化。
-- RAG pipeline 和业务 service 保持稳定。
-- 现有测试全部通过。
-- 新在线评测报告能和 baseline-v2 逐维度对比。
+- Agent 主循环由 `langchain.agents.create_agent` 承担。
+- 短期记忆由 MySQL-backed checkpointer 管理。
+- 长期记忆由 MySQL-backed store 管理。
+- 工具使用 `ToolRuntime` 访问 context/state/store。
+- 现有 API 和 `AgentResult` 契约不破坏。
+- RAG pipeline 保持稳定。
+- `conversation_memories` 不再作为 Agent 主记忆来源。
+- 全量测试通过。
+- 新在线评测报告可与 baseline-v2 逐维度对比。
 - 路由误调率下降，答案忠实度不下降。
 
